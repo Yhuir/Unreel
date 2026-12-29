@@ -1,0 +1,16 @@
+{
+  "name": "unreel",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build",
+    "unreel": "tsx packages/core/src/cli.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "prettier": "^3.6.0"
+  }
+}

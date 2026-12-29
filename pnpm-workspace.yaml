@@ -1,0 +1,6 @@
+packages:
+  - packages/core
+  - apps/desktop
+  - apps/api
+onlyBuiltDependencies:
+  - esbuild

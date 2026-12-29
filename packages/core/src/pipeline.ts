@@ -1,0 +1,218 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, rename, rm, readdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path'
+import {
+  MeasurementsSchema,
+  QualityReportSchema,
+  RenderOptionsSchema,
+  type RenderOptions,
+  type UnreelProjectState,
+} from './contracts.js'
+import { existsSync } from 'node:fs'
+import { loadState, scanDirectory, saveState, type ScanOptions } from './scanner.js'
+import { directEditPlan, selectDirector, type DirectOptions } from './provider.js'
+import { compileToOpenFilm, type CompiledFilm } from './compiler.js'
+import { runEngine } from './openfilm-adapter.js'
+import { media, probe, rate, pathKey } from './media.js'
+
+export async function checkOutput(file: string, film: CompiledFilm, signal?: AbortSignal) {
+  const { video, audio } = await probe(file, signal)
+  if (!audio) throw new Error('Missing audio stream')
+  if (
+    !Number.isFinite(rate(video.avg_frame_rate)) ||
+    video.width !== film.width ||
+    video.height !== film.height ||
+    Number(video.nb_frames) !== film.frames ||
+    Math.abs(rate(video.avg_frame_rate) - film.fps) > 0.01
+  )
+    throw new Error('Unexpected frame count, resolution or rate')
+  if (Math.abs(Number(video.start_time ?? 0) - Number(audio.start_time ?? 0)) > 0.25)
+    throw new Error('A/V start mismatch')
+  const { data, log } = await media(
+    'ffmpeg',
+    [
+      '-nostats',
+      '-xerror',
+      '-i',
+      file,
+      '-vf',
+      'blackframe=amount=98:threshold=32,metadata=mode=print:key=lavfi.blackframe.pblack:file=-',
+      '-af',
+      'ebur128=peak=true:framelog=verbose',
+      '-f',
+      'null',
+      '-',
+    ],
+    signal,
+  )
+  const summary = log.slice(log.lastIndexOf('Summary:'))
+  return MeasurementsSchema.parse({
+    width: video.width,
+    height: video.height,
+    frames: Number(video.nb_frames),
+    videoSec: Number(video.duration),
+    audioSec: Number(audio.duration),
+    colorSpace: video.color_space,
+    colorTransfer: video.color_transfer,
+    colorPrimaries: video.color_primaries,
+    blackFrames: data.toString().match(/lavfi\.blackframe\.pblack=/g)?.length ?? 0,
+    lufs: Number(/I:\s+(-?[\d.]+) LUFS/.exec(summary)?.[1]),
+    peakDbtp: Number(/Peak:\s+(-?[\d.]+) dBFS/.exec(summary)?.[1]),
+  })
+}
+
+async function contactSheet(file: string, path: string, film: CompiledFilm, signal?: AbortSignal) {
+  const count = Math.min(12, film.frames)
+  const numbers = Array.from({ length: count }, (_, i) => Math.floor(((i + 0.5) * film.frames) / count))
+  const select = numbers.map((n) => 'eq(n,' + n + ')').join('+')
+  const landscape = film.width > film.height
+  const filter = `select='${select}',scale=${landscape ? '640:360' : '360:640'}:flags=lanczos,tile=${landscape ? '3x4' : '4x3'}:nb_frames=${count}:padding=3:color=0x121212`
+  await mkdir(dirname(path), { recursive: true })
+  await media(
+    'ffmpeg',
+    ['-v', 'error', '-i', file, '-vf', filter, '-frames:v', '1', '-update', '1', '-y', path],
+    signal,
+  )
+}
+export async function renderAndVerify(
+  film: CompiledFilm,
+  input: RenderOptions,
+  control: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
+) {
+  const options = RenderOptionsSchema.parse(input)
+  const out = resolve(options.out)
+  const { signal } = control
+  signal?.throwIfAborted()
+  if (film.files.some((file) => pathKey(file) === pathKey(out)))
+    throw new Error('Cannot overwrite source media')
+  await mkdir(dirname(out), { recursive: true })
+  const tmp = join(dirname(out), '.' + randomUUID() + '.mp4')
+  const sheet = options.contactSheet && resolve(options.contactSheet)
+  const tempSheet = sheet && join(dirname(sheet), '.' + randomUUID() + '.png')
+  try {
+    const encoder = await runEngine(
+      { root: film.root, files: film.files, render: { out: tmp, fps: film.fps, hardware: options.hardware } },
+      control,
+    )
+    const quality = QualityReportSchema.parse({
+      ...(await checkOutput(tmp, film, signal)),
+      encoder,
+      lookPassed: true,
+    })
+    if (tempSheet) await contactSheet(tmp, tempSheet, film, signal)
+    signal?.throwIfAborted()
+    if (sheet && tempSheet) await rename(tempSheet, sheet)
+    await rename(tmp, out)
+    return quality
+  } finally {
+    await rm(tmp, { force: true })
+    if (tempSheet) await rm(tempSheet, { force: true })
+  }
+}
+
+type Step = 'scan' | 'direct' | 'compile' | 'renderAndVerify'
+export type PipelineOptions = DirectOptions &
+  RenderOptions &
+  Pick<ScanOptions, 'concurrency' | 'marks' | 'onAsset'> & {
+    project?: string
+    onProgress?: (step: Step, fraction: number) => void
+  }
+// Only collect completed, compiler-owned builds that existed before this run.
+async function completedFilms(project: string) {
+  const old: string[] = []
+  for (const entry of await readdir(project, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^film-[a-z0-9_-]{6}$/i.test(entry.name)) continue
+    const root = join(project, entry.name)
+    const marker = join(root, '.unreel-build')
+    const owned = existsSync(marker)
+    // Legacy projects predate the ownership marker. Require both our generated
+    // edit structure and private link registry, never just a directory name.
+    if (!owned && existsSync(join(root, '.engine', 'links.json')) && existsSync(join(root, 'film.html'))) {
+      const html = await readFile(join(root, 'film.html'), 'utf8')
+      if (
+        html.includes('data-openfilm-frame-cut=') &&
+        html.includes('src="assets/shot-0.') &&
+        html.includes('id="music-0" data-sound-role="music"')
+      )
+        old.push(root)
+    } else if (owned && (await readFile(marker, 'utf8')) === 'complete') old.push(root)
+  }
+  return old
+}
+
+export async function runPipeline(directory: string, options: PipelineOptions) {
+  const settings = RenderOptionsSchema.parse(options)
+  const director = options.director ?? selectDirector(options.env)
+  const project = resolve(options.project ?? settings.out.slice(0, -4) + '.unreel')
+  const { signal, onProgress } = options
+  const progress = (step: Step, fraction = 0) => {
+    signal?.throwIfAborted()
+    onProgress?.(step, fraction)
+  }
+  progress('scan')
+  const relativeOut = relative(pathKey(directory), pathKey(settings.out))
+  if (!isAbsolute(relativeOut) && relativeOut.split(sep)[0] !== '..' && existsSync(settings.out)) {
+    const previous = await loadState(project)
+    if (
+      !previous?.output ||
+      pathKey(previous.output) !== pathKey(settings.out) ||
+      pathKey(previous.catalog.directory) !== pathKey(directory)
+    )
+      throw new Error('Refusing to replace an input video')
+  }
+  const catalog = await scanDirectory(directory, {
+    ...options,
+    project,
+    ignore: [settings.out],
+    onAsset(asset, done, total) {
+      options.onAsset?.(asset, done, total)
+      progress('scan', done / total)
+    },
+  })
+  progress('scan', 1)
+  progress('direct')
+  const plan = await directEditPlan(catalog, { ...options, director })
+  progress('compile')
+  const stale = await completedFilms(project)
+  const film = await compileToOpenFilm(catalog, plan, { project, resolution: settings.resolution, signal })
+  const output = resolve(settings.out)
+  let quality
+  try {
+    progress('renderAndVerify')
+    quality = await renderAndVerify(film, settings, {
+      signal,
+      onProgress: (n, total) => onProgress?.('renderAndVerify', (0.95 * n) / total),
+    })
+    const state: UnreelProjectState = {
+      version: 1,
+      director,
+      catalog,
+      plan,
+      filmRoot: film.root,
+      output,
+      quality,
+    }
+    await writeFile(join(film.root, '.unreel-build'), 'complete')
+    await saveState(project, state)
+  } catch (error) {
+    await rm(film.root, { recursive: true, force: true })
+    throw error
+  }
+  for (const root of stale) {
+    const prefix = pathKey(root) + sep
+    if (
+      [output, settings.contactSheet, ...catalog.assets.map((a) => a.path)].some(
+        (path) => path && pathKey(path).startsWith(prefix),
+      )
+    )
+      continue
+    try {
+      await rm(root, { recursive: true, force: true })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOTEMPTY') throw error
+    }
+  }
+  onProgress?.('renderAndVerify', 1)
+  return { output, project, film, plan, quality, director, skipped: catalog.skipped ?? [] }
+}
