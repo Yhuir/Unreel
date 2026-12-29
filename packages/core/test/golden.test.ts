@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { media, probe } from '../src/media.js'
 import { checkOutput, runPipeline } from '../src/pipeline.js'
 import { createPlaybackProxy } from '../src/openfilm-adapter.js'
-import { loadState, scanDirectory } from '../src/scanner.js'
+import { loadState, scanDirectory, posterFrame } from '../src/scanner.js'
 
 const root = await mkdtemp(join(tmpdir(), 'unreel-test-'))
 const directory = join(root, 'media'),
@@ -38,7 +38,7 @@ afterAll(async () => {
 })
 it('renders, checks and decodes the offline film and its proxy', async () => {
   const stages = new Set<string>()
-  const { film, quality, plan } = await runPipeline(directory, {
+  const { film, quality, plan, catalog } = await runPipeline(directory, {
     director: 'local',
     durationSec: 4,
     out,
@@ -65,6 +65,7 @@ it('renders, checks and decodes the offline film and its proxy', async () => {
   expect((await probe(sheet)).video.width).toBe(1926)
   const state = await loadState(project)
   expect(state?.quality).toEqual(quality)
+  expect(catalog).toEqual(state?.catalog)
   expect(state?.catalog.assets.some((a) => a.audioActivity > 0)).toBe(true)
   expect(state?.catalog.assets.some((a) => !a.hasAudio)).toBe(true)
   const html = await readFile(join(film.root, 'film.html'), 'utf8')
@@ -178,4 +179,20 @@ it('distinguishes camera jitter from a locked shot', async () => {
   ])
   expect(await cameraShake(shaky, 0, 1)).toBeGreaterThan(0.008)
   expect(await cameraShake(join(directory, '1 (旅行).mp4'), 0, 1)).toBeLessThan(0.008)
+})
+
+it('limits dropped inputs to the selection, deduplicates and generates display posters', async () => {
+  const dir = join(root, 'selection')
+  const file = join(directory, '0 (旅行).mp4')
+  const posters: Buffer[] = []
+  const catalog = await scanDirectory(directory, {
+    project: dir,
+    sources: [file, file],
+    onPreview: async (asset, signal) => {
+      // A seek past the decodable end succeeds with an empty FFmpeg output.
+      posters.push(await posterFrame({ ...asset, bestSec: asset.durationSec + 1 }, signal))
+    },
+  })
+  expect(catalog.assets.map((asset) => asset.path)).toEqual([file])
+  expect(posters.map((bytes) => bytes.subarray(1, 4).toString())).toEqual(['PNG'])
 })

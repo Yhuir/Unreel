@@ -1,0 +1,63 @@
+import { EventEmitter, once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { compileToOpenFilm, cutsFor, runPipeline, scanDirectory } from '@unreel/core'
+import { catalog, plan } from '../../../packages/core/test/fixtures'
+import type { Job, WorkerMessage } from '../src/shared/contracts'
+
+vi.mock('@unreel/core', async (original) => ({
+  ...(await original<typeof import('@unreel/core')>()),
+  compileToOpenFilm: vi.fn(),
+  cutsFor: vi.fn(() => [{ start: 0 }, { start: 2 }]),
+  runPipeline: vi.fn(),
+  scanDirectory: vi.fn(),
+}))
+it('uses the pipeline rescan in the returned cuts and the next edit', async () => {
+  const cache = await mkdtemp(join(tmpdir(), 'engine-cache-'))
+  const source = await mkdtemp(join(tmpdir(), 'engine-source-'))
+  const updated = {
+    ...catalog,
+    assets: catalog.assets.map((a) => ({ ...a, size: a.size + 10, mtimeMs: 99 })),
+  }
+  vi.mocked(scanDirectory).mockResolvedValue(catalog)
+  vi.mocked(runPipeline).mockResolvedValue({ catalog: updated, plan } as Awaited<
+    ReturnType<typeof runPipeline>
+  >)
+  vi.mocked(compileToOpenFilm).mockRejectedValue(new Error('stop before rendering'))
+  const port = Object.assign(new EventEmitter(), {
+    postMessage: (message: WorkerMessage) => {
+      if (message.type === 'result') port.emit('done', message.reply)
+    },
+  })
+  async function run(job: Job) {
+    const result = once(port, 'done')
+    port.emit('message', { data: { type: 'run', job, cache } })
+    return (await result)[0] as unknown
+  }
+  const parent = Object.getOwnPropertyDescriptor(process, 'parentPort')
+  Object.defineProperty(process, 'parentPort', { value: port, configurable: true })
+  try {
+    await import('../src/worker/engine-worker')
+    expect(await run({ type: 'scan', sources: [source] })).toMatchObject({ type: 'library' })
+    expect(
+      await run({
+        type: 'generate',
+        director: 'local',
+        env: {},
+        options: { durationSec: 50, gradeId: 'natural-film', musicTrackId: 'postcards', titleCard: null },
+      }),
+    ).toMatchObject({ type: 'film' })
+    expect(vi.mocked(cutsFor).mock.lastCall?.[1]).toBe(updated)
+    expect(await run({ type: 'edit', change: { kind: 'title', title: null } })).toMatchObject({
+      type: 'error',
+    })
+    expect(vi.mocked(compileToOpenFilm).mock.lastCall?.[0]).toBe(updated)
+  } finally {
+    if (parent) Object.defineProperty(process, 'parentPort', parent)
+    else Reflect.deleteProperty(process, 'parentPort')
+    await rm(cache, { recursive: true, force: true })
+    await rm(source, { recursive: true, force: true })
+  }
+})

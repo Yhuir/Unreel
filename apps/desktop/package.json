@@ -1,0 +1,42 @@
+{
+  "name": "@unreel/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unreel · Cinematic Memories",
+  "author": "Unreel",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "node build.mjs && vite build",
+    "start": "node start.mjs",
+    "package": "pnpm --filter @unreel/core build && pnpm build && node prepare-package.mjs && electron-builder"
+  },
+  "dependencies": {
+    "@unreel/core": "workspace:*",
+    "sharp": "^0.34.5",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@seankit/ffmpeg": "9.0.2",
+    "@seankit/ffprobe": "9.0.2",
+    "@tailwindcss/vite": "^4",
+    "@tanstack/react-virtual": "^3",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "electron": "45.8.2",
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.27.0",
+    "lucide-react": "^0.577.0",
+    "playwright-core": "1.64.1",
+    "react": "^19",
+    "react-dom": "^19",
+    "tailwindcss": "^4",
+    "vite": "^7",
+    "vitest": "^4.0.0",
+    "zustand": "^5"
+  }
+}

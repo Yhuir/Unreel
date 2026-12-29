@@ -192,6 +192,7 @@ export function runEngine(job: EngineJob, options: EngineOptions = {}): Promise<
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = {
       UNREEL_ENGINE_WORKER: '1',
+      ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }),
       OPENFILM_HOME: join(job.root, '.engine'),
       OPENFILM_NO_BROWSER: '1',
     }

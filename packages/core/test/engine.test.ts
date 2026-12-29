@@ -94,3 +94,9 @@ describe('plan and local director', () => {
     }
   })
 })
+
+it('applies a complete title card or removes the default date on request', async () => {
+  const titleCard = { templateId: 'ending-card' as const, primaryText: '旅行', secondaryText: '夏日' }
+  expect((await directEditPlan(catalog, { director: 'local', titleCard })).title).toEqual(titleCard)
+  expect((await directEditPlan(catalog, { director: 'local', titleCard: null })).title).toBeUndefined()
+})

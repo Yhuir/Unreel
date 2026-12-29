@@ -1,7 +1,7 @@
 import { ZodError } from 'zod'
 import { lstatSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
   MediaAssetSchema,
@@ -238,7 +238,10 @@ async function audioSignals(path: string, signal?: AbortSignal) {
     energy[Math.floor(0.9 * blocks)]! < 2.24 * energy[Math.floor(0.1 * blocks)]!
   return { activeSec, voiceEnergySec, steadyAmbience, audioActivity: active / Math.max(1, blocks) }
 }
-async function analyze(path: string, id: string, thumbnail: string, signal?: AbortSignal) {
+async function analyze(
+  path: string, id: string, thumbnail: string, signal: AbortSignal,
+  preview?: (durationSec: number, date: number) => Promise<void>,
+) {
   const { video, audio, format } = await probe(path, signal)
   const durationSec = Number(video.duration ?? format.duration)
   if (!(durationSec > 0 && Number.isFinite(durationSec))) throw new MediaError('Invalid media duration')
@@ -252,6 +255,7 @@ async function analyze(path: string, id: string, thumbnail: string, signal?: Abo
   const transfer =
     Object.values(tags).find((t) => /^apple[ -]?log/i.test(t)) ?? video.color_transfer ?? 'unknown'
   const date = Date.parse(tags.creation_time ?? tags['com.apple.quicktime.creationdate'] ?? '')
+  await preview?.(durationSec, date)
   const visual = await imageSignals(path, durationSec, thumbnail, rotated ? 1 / aspect : aspect, signal)
   const sound = audio
     ? await audioSignals(path, signal)
@@ -278,6 +282,8 @@ async function analyze(path: string, id: string, thumbnail: string, signal?: Abo
   }
 }
 
+const videoName = /\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts|mpg|mpeg)$/i
+export type PosterSource = Pick<MediaAsset, 'id'|'path'|'mark'|'durationSec'|'capturedAt'|'size'|'mtimeMs'|'bestSec'>
 export interface ScanOptions {
   project: string
   concurrency?: number
@@ -285,6 +291,10 @@ export interface ScanOptions {
   onAsset?: (asset: MediaAsset, done: number, total: number) => void
   marks?: Record<string, MediaAsset['mark']>
   ignore?: string[]
+  /** Explicit files or directories from a native picker. Never scan their siblings. */
+  sources?: readonly string[]
+  /** Early display only. A later decode error can still exclude this clip from the final catalog. */
+  onPreview?: (asset: PosterSource, signal: AbortSignal, total: number) => Promise<void>
 }
 export async function scanDirectory(directory: string, options: ScanOptions) {
   const project = resolve(options.project),
@@ -311,10 +321,21 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
       )
         continue
       if (e.isDirectory()) await visit(path)
-      else if (e.isFile() && /\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts|mpg|mpeg)$/i.test(path)) files.push(path)
+      else if (e.isFile() && videoName.test(path)) files.push(path)
     }
   }
-  await visit(root)
+  if (!options.sources) await visit(root)
+  else {
+    for (const source of options.sources) {
+      signal.throwIfAborted()
+      const path = resolve(source)
+      if (ignore.has(pathKey(path)) || pathKey(path) === pathKey(project)) continue
+      const info = await lstat(path)
+      if (info.isDirectory()) await visit(path)
+      else if (info.isFile() && videoName.test(path))
+        files.push(path)
+    }
+  }
   if (previous) {
     const present = new Set(files.map(pathKey))
     if (
@@ -329,7 +350,8 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
   if (!lstatSync(thumbnails).isDirectory()) throw new Error('Expected a local thumbnail directory')
   const assets: MediaAsset[] = []
   const skipped: { path: string; reason: string }[] = []
-  const queue = files.sort().values()
+  const unique = [...new Map(files.map((file) => [pathKey(file), file])).values()]
+  const queue = unique.sort().values()
   async function worker() {
     for (const path of queue) {
       signal.throwIfAborted()
@@ -348,7 +370,13 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
           prior.mtimeMs === mtimeMs &&
           pathKey(prior.thumbnail) === pathKey(thumbnail) &&
           lstatSync(thumbnail, { throwIfNoEntry: false })?.isFile()
-        const info = cached ? prior : await analyze(path, id, thumbnail, signal)
+        const preview = options.onPreview
+        if (preview && cached) await preview({ ...prior, mark }, signal, unique.length)
+        const info = cached ? prior : await analyze(path, id, thumbnail, signal, preview &&
+          ((durationSec, date) => preview({
+            path, id, mark, size, mtimeMs, durationSec, bestSec: durationSec / 2,
+            capturedAt: new Date(Number.isFinite(date) ? date : mtimeMs).toISOString(),
+          }, signal, unique.length)))
         const capturedAt =
           'capturedAt' in info
             ? info.capturedAt
@@ -371,7 +399,7 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
         continue
       }
       assets.push(asset)
-      options.onAsset?.(asset, assets.length + skipped.length, files.length)
+      options.onAsset?.(asset, assets.length + skipped.length, unique.length)
     }
   }
   const jobs = Array.from({ length: concurrency }, worker)
@@ -391,4 +419,17 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
   const catalog = MediaCatalogSchema.parse({ directory: root, assets, skipped })
   await saveState(project, { ...previous, version: 1, catalog })
   return catalog
+}
+
+/** Display still, separate from the private low-resolution director contact strip. */
+export async function posterFrame(asset: PosterSource, signal?: AbortSignal) {
+  for (const at of [asset.bestSec, 0]) {
+    const { data } = await media('ffmpeg', [
+      '-v', 'error', '-ss', String(at), '-i', asset.path,
+      '-map', '0:V:0', '-vf', 'scale=640:360:force_original_aspect_ratio=decrease',
+      '-frames:v', '1', '-map_metadata', '-1', '-c:v', 'png', '-f', 'image2pipe', '-',
+    ], signal)
+    if (data.length) return data
+  }
+  throw new MediaError('No poster frame')
 }

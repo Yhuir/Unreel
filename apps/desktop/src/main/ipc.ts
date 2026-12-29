@@ -1,0 +1,208 @@
+import { dialog, ipcMain, safeStorage, shell, utilityProcess, type BrowserWindow } from 'electron'
+import { join } from 'node:path'
+import { command, type Job, type Reply, type WorkerMessage, type WorkerRequest } from '../shared/contracts'
+import { SettingsStore } from './settings'
+import type { MediaAccess } from './media-protocol'
+
+export function bind(
+  window: BrowserWindow,
+  cache: string,
+  settingsFile: string,
+  media: MediaAccess,
+  resumeQuit: () => void,
+) {
+  const settings = new SettingsStore(settingsFile, safeStorage)
+  let child: Electron.UtilityProcess | undefined
+  let pending: ((reply: Reply) => void) | undefined
+  let output: string | undefined
+  let posters: string[] = []
+  let film: string | undefined
+  let busy = false
+  let closing = false
+  let deadline: NodeJS.Timeout | undefined
+  let cancelled = false
+  function settle(reply: Reply) {
+    if (reply.type === 'library') {
+      if (film) media.retire(film)
+      posters = reply.library.clips.map((c) => c.poster)
+      film = undefined
+      output = undefined
+    }
+    if (reply.type === 'film') {
+      if (film && film !== reply.film.url) media.retire(film)
+      film = reply.film.url
+    }
+    if (
+      reply.type === 'library' ||
+      reply.type === 'film' ||
+      reply.type === 'cancelled' ||
+      reply.type === 'error'
+    )
+      media.retain(new Set(film ? [...posters, film] : posters))
+    void media.sweep()
+    pending?.(reply)
+    pending = undefined
+  }
+  function reset(message: string) {
+    posters = []
+    film = undefined
+    output = undefined
+    media.clear()
+    if (!window.isDestroyed() && !closing) window.webContents.send('update', { type: 'reset', message })
+    settle({ type: 'error', message })
+  }
+  function start() {
+    const worker = utilityProcess.fork(join(__dirname, 'worker.mjs'), [], { serviceName: 'Unreel Engine' })
+    let grantFailed = false
+    worker.on('message', (event: WorkerMessage) => {
+      if (child !== worker || window.isDestroyed()) return
+      if (grantFailed) {
+        if (event.type === 'result') {
+          child = undefined
+          worker.kill()
+          reset('媒体授权失败，请重新导入素材。')
+        }
+        return
+      }
+      if (event.type === 'result') settle(event.reply)
+      else if (event.type === 'grant') {
+        try {
+          media.grant(event.url, event.file)
+        } catch (error) {
+          grantFailed = true
+          cancel()
+        }
+      } else window.webContents.send('update', event)
+    })
+    worker.once('exit', () => {
+      if (child !== worker) return
+      child = undefined
+      reset('制作引擎已停止，请重新导入素材。')
+    })
+    return worker
+  }
+  function run(job: Job) {
+    if (cancelled) return Promise.resolve<Reply>({ type: 'cancelled' })
+    child ??= start()
+    return new Promise<Reply>((resolve) => {
+      child!.postMessage({ type: 'run', job, cache } satisfies WorkerRequest)
+      pending = resolve
+    })
+  }
+  function cancel() {
+    cancelled = true
+    if (pending) child?.postMessage({ type: 'cancel' } satisfies WorkerRequest)
+  }
+  ipcMain.handle('unreel', async (event, raw: unknown): Promise<Reply> => {
+    const parsed = command.safeParse(raw)
+    if (
+      !parsed.success ||
+      event.sender !== window.webContents ||
+      event.senderFrame !== window.webContents.mainFrame
+    )
+      return {
+        type: 'error',
+        message:
+          typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'drop'
+            ? '请拖入有效的本地视频或文件夹。'
+            : '请检查输入内容及服务地址。',
+      }
+    const request = parsed.data
+    if (request.type === 'cancel') {
+      cancel()
+      return { type: 'ok' }
+    }
+    if (request.type === 'reveal') {
+      if (output) shell.showItemInFolder(output)
+      return { type: 'ok' }
+    }
+    if (request.type === 'settings') {
+      try {
+        return { type: 'settings', settings: await settings.read() }
+      } catch (error) {
+        return { type: 'error', message: '无法读取设置，请检查文件权限。' }
+      }
+    }
+    if (busy) return { type: 'error', message: '请等待当前操作完成。' }
+    busy = true
+    cancelled = false
+    try {
+      switch (request.type) {
+        case 'pick':
+        case 'drop': {
+          const sources =
+            request.type === 'pick'
+              ? (await dialog.showOpenDialog(window, { properties: ['openDirectory'] })).filePaths
+              : request.paths
+          if (!sources.length) return { type: 'cancelled' }
+          return await run({ type: 'scan', sources })
+        }
+        case 'generate':
+          return await run({ ...request, ...(await settings.connection()) })
+        case 'export': {
+          const result = await dialog.showSaveDialog(window, {
+            defaultPath: 'Unreel.mp4',
+            filters: [{ name: 'MP4', extensions: ['mp4'] }],
+          })
+          if (result.canceled || !result.filePath) return { type: 'cancelled' }
+          if (!/\.mp4$/i.test(result.filePath)) return { type: 'error', message: '请使用 .mp4 扩展名。' }
+          const reply = await run({ ...request, out: result.filePath })
+          if (reply.type === 'ok') output = result.filePath
+          return reply
+        }
+        case 'save':
+          return { type: 'settings', settings: await settings.save(request.value) }
+        case 'clear': {
+          const reply = await run(request)
+          if (reply.type === 'ok') {
+            media.clear()
+            posters = []
+            film = undefined
+            output = undefined
+          }
+          return reply
+        }
+        default:
+          return await run(request)
+      }
+    } catch (error) {
+      const message =
+        request.type === 'generate'
+          ? '请检查导演模式、API Key 和服务地址。'
+          : request.type === 'save'
+            ? '设置未保存，请检查系统安全存储。'
+            : '操作失败，请重试。'
+      return { type: 'error', message }
+    } finally {
+      busy = false
+      if (closing) finishClose()
+    }
+  })
+  function finishClose() {
+    clearTimeout(deadline)
+    busy = false
+    if (!window.isDestroyed()) window.close()
+  }
+  window.on('close', (event) => {
+    if (!busy) return
+    event.preventDefault()
+    if (closing) return
+    closing = true
+    // Allow the engine adapter's two-second child-tree shutdown to complete first.
+    deadline = setTimeout(() => {
+      child?.kill()
+      child = undefined
+      settle({ type: 'cancelled' })
+      finishClose()
+    }, 5000)
+    cancel()
+  })
+  window.on('closed', () => {
+    clearTimeout(deadline)
+    ipcMain.removeHandler('unreel')
+    media.clear()
+    child?.kill()
+    child = undefined
+    if (closing) resumeQuit()
+  })
+}

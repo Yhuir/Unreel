@@ -14,6 +14,7 @@ export interface DirectOptions {
   director?: Director
   durationSec?: number
   title?: string
+  titleCard?: EditPlan['title'] | null
   gradeId?: EditPlan['gradeId']
   musicTrackId?: EditPlan['musicTrackId']
   aspectRatio?: EditPlan['aspectRatio']
@@ -411,6 +412,7 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
       ...(o.targetFps && { targetFps: o.targetFps }),
       ...(o.musicTrackId && { musicTrackId: o.musicTrackId }),
       ...(o.title !== undefined && { title: { templateId: 'minimal-opening', primaryText: o.title } }),
+      ...(o.titleCard !== undefined && { title: o.titleCard ?? undefined }),
     },
     catalog,
   )

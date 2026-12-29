@@ -113,7 +113,7 @@ export async function renderAndVerify(
 type Step = 'scan' | 'direct' | 'compile' | 'renderAndVerify'
 export type PipelineOptions = DirectOptions &
   RenderOptions &
-  Pick<ScanOptions, 'concurrency' | 'marks' | 'onAsset'> & {
+  Pick<ScanOptions, 'concurrency' | 'marks' | 'onAsset' | 'sources'> & {
     project?: string
     onProgress?: (step: Step, fraction: number) => void
   }
@@ -214,5 +214,5 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
     }
   }
   onProgress?.('renderAndVerify', 1)
-  return { output, project, film, plan, quality, director, skipped: catalog.skipped ?? [] }
+  return { output, project, film, plan, quality, director, catalog, skipped: catalog.skipped ?? [] }
 }

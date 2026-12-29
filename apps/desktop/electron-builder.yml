@@ -1,0 +1,22 @@
+appId: app.unreel.desktop
+productName: Unreel
+icon: dist/support/icon.png
+directories:
+  output: release
+asar: false
+npmRebuild: false
+files:
+  - dist/**
+  - '!dist/support/**'
+  - '!node_modules/@unreel/core/{test,src}/**'
+extraResources:
+  - from: dist/support
+    to: .
+mac:
+  category: public.app-category.video
+  target: dmg
+win:
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
