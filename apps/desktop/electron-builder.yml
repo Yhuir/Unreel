@@ -8,6 +8,7 @@ npmRebuild: false
 files:
   - dist/**
   - '!dist/support/**'
+  - '!**/ggml-*.bin'
   - '!node_modules/@unreel/core/{test,src}/**'
 extraResources:
   - from: dist/support

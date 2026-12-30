@@ -121,7 +121,14 @@ export type Clip = {
   mark: z.infer<typeof mark>
   poster: string
 }
-export type Film = { plan: EditPlan; starts: number[]; previewDurationSec?: number; url: string }
+export type Film = {
+  captionWarning?: string
+  hasCaptions?: boolean
+  plan: EditPlan
+  starts: number[]
+  previewDurationSec?: number
+  url: string
+}
 export type MusicOption = { id: string; title: string; bpm: number; mood?: string; gradeId?: GradeId }
 export type Library = {
   tracks?: MusicOption[]

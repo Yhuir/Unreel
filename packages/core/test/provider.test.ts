@@ -243,3 +243,18 @@ it('sends only the selected local timing metadata to the cloud director', async 
   })
   expect(payload).not.toMatch(/private|party|beatsSec|mtimeMs|customTracks/)
 })
+
+it('sends only speech boundaries and snaps the online result without sharing the transcript', async () => {
+  responses = [open({ ...plan, captions: false })]
+  const assets = catalog.assets.map((a) => ({
+    ...a,
+    transcript: [{ startSec: 1, endSec: 2.5, text: 'private spoken name' }],
+  }))
+  const output = await directEditPlan({ ...catalog, assets }, { env: env(), captions: true })
+  expect(output.captions).toBe(true)
+  expect(output.shots[0]).toMatchObject({ inSec: 0.5, outSec: 2.5 })
+  const request = JSON.parse(requests[0]!.payload)
+  const prompt = request.messages[0].content[0].text
+  expect(prompt).toContain('"speechSpans":[[1,2.5]]')
+  expect(prompt).not.toMatch(/private spoken name|GPS-family/)
+})

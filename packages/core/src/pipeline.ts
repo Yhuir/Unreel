@@ -1,3 +1,4 @@
+import { transcribeCatalog, type AsrOptions } from './asr.js'
 import { analyzeMusic, withMusic } from './music-analysis.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm, readdir, readFile, writeFile } from 'node:fs/promises'
@@ -130,6 +131,7 @@ export async function renderAndVerify(
 
 type Step = 'scan' | 'direct' | 'compile' | 'renderAndVerify'
 export type PipelineOptions = DirectOptions &
+  AsrOptions &
   RenderOptions &
   Pick<ScanOptions, 'concurrency' | 'marks' | 'onAsset' | 'sources'> & {
     musicFile?: string
@@ -198,7 +200,14 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
     catalog = withMusic(catalog, track)
     musicTrackId = track.id
   }
-  const plan = await directEditPlan(catalog, { ...options, musicTrackId, director })
+  const captions = options.captions ?? true
+  const captionWarning = await transcribeCatalog(catalog, { ...options, director, captions })
+  signal?.throwIfAborted()
+  if (captions && catalog.assets.some((a) => a.transcript)) {
+    const state = await loadState(project)
+    await saveState(project, { ...state, version: 1, catalog })
+  }
+  const plan = await directEditPlan(catalog, { ...options, captions, musicTrackId, director })
   progress('compile')
   const stale = await completedFilms(project)
   const film = await compileToOpenFilm(catalog, plan, { project, resolution: settings.resolution, signal })
@@ -251,5 +260,16 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
     }
   }
   onProgress?.('renderAndVerify', 1)
-  return { output, cover, project, film, plan, quality, director, catalog, skipped: catalog.skipped ?? [] }
+  return {
+    output,
+    cover,
+    project,
+    film,
+    plan,
+    quality,
+    director,
+    catalog,
+    captionWarning,
+    skipped: catalog.skipped ?? [],
+  }
 }

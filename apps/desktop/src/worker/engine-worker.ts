@@ -36,6 +36,7 @@ type Session = {
   catalog: MediaCatalog
   plan?: EditPlan
   output?: string
+  captionWarning?: string
   filmRoot?: string
   cover?: CoverSpec
 }
@@ -59,9 +60,19 @@ async function size(dir: string): Promise<number> {
   return bytes
 }
 const progress = (step: Progress['step'], fraction = 0) => send({ type: 'progress', step, fraction })
-function view(plan: EditPlan, catalog: MediaCatalog, output: string): Reply {
+function view(plan: EditPlan, catalog: MediaCatalog, output: string, hasCaptions: boolean): Reply {
   const { starts, previewDurationSec } = cutsFor(plan, catalog)
-  return { type: 'film', film: { url: grant(output), plan, starts, previewDurationSec } }
+  return {
+    type: 'film',
+    film: {
+      url: grant(output),
+      hasCaptions,
+      captionWarning: current?.captionWarning,
+      plan,
+      starts,
+      previewDurationSec,
+    },
+  }
 }
 const listen = controller(async (job, cache, signal) => {
   if (job.type === 'size') return { type: 'size', bytes: await size(cache) }
@@ -198,6 +209,7 @@ const listen = controller(async (job, cache, signal) => {
       previewHook: true,
       allowSplits: true,
       ...job.options,
+      modelDir: join(dirname(cache), 'models'),
       director: job.director,
       env: job.env,
       cloud: job.cloud,
@@ -212,11 +224,12 @@ const listen = controller(async (job, cache, signal) => {
       ...current,
       catalog: result.catalog,
       plan: result.plan,
+      captionWarning: result.captionWarning,
       cover: result.plan.cover,
       filmRoot: result.film.root,
       output: preview,
     }
-    return view(result.plan, result.catalog, preview)
+    return view(result.plan, result.catalog, preview, result.film.hasCaptions)
   }
   if (!plan) throw new Error('No film')
   if (job.type === 'export' || job.type === 'coverExport') {
@@ -290,7 +303,7 @@ const listen = controller(async (job, cache, signal) => {
       quality,
     })
     current = { ...current, plan: next, filmRoot: undefined, output: preview }
-    return view(next, catalog, preview)
+    return view(next, catalog, preview, film.hasCaptions)
   } finally {
     await rm(film.root, { recursive: true, force: true })
   }

@@ -77,7 +77,7 @@ export function companionRanges<T extends { durationSec: number; bestSec?: numbe
       const from = choices.sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0]
       if (from === undefined) throw new Error('Repeated footage in companion clip')
       reserved.push({ id, from, to: from + length })
-      return { asset, from }
+      return { asset, from, to: from + length }
     }),
   )
 }

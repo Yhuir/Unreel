@@ -118,6 +118,81 @@ function similar(a: MediaAsset, b: MediaAsset) {
   return distance <= 5 && Math.abs(a.brightness - b.brightness) < 0.06 && Math.abs(a.motion - b.motion) < 0.12
 }
 
+// Slide the source window without moving its beat on the timeline. A legal
+// optimum is either the original window or one with an edge at a sentence.
+function speechWindow(
+  ideal: number,
+  length: number,
+  duration: number,
+  spans: [number, number][],
+  busy: [number, number][] = [],
+) {
+  const candidates = [
+    ideal,
+    0,
+    duration - length,
+    ...spans.flatMap(([a, b]) => [a, b, a - length, b - length]),
+    ...busy.flatMap(([a, b]) => [b, a - length]),
+  ]
+  // Segments are sorted and disjoint. Find the first one still audible at t.
+  const next = (t: number) => {
+    let lo = 0,
+      hi = spans.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (spans[mid]![1] <= t + 1e-7) lo = mid + 1
+      else hi = mid
+    }
+    return spans[lo]
+  }
+  const whole = (from: number) => {
+    const first = next(from)
+    const end = next(from + length)
+    return (
+      first &&
+      first[0] >= from - 1e-7 &&
+      first[1] <= from + length + 1e-7 &&
+      (!end || end[0] >= from + length - 1e-7)
+    )
+  }
+  return candidates
+    .map((from) => Math.min(from, duration - length))
+    .sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))
+    .find(
+      (from) =>
+        from >= 0 &&
+        from + length <= duration &&
+        whole(from) &&
+        !busy.some(([a, b]) => a < from + length && b > from),
+    )
+}
+
+function speechSpans(asset: MediaAsset): [number, number][] {
+  return asset.transcript?.map((s) => [s.startSec, s.endSec]) ?? []
+}
+
+export function snapSpeech(plan: EditPlan, assets: Array<MediaAsset | CloudRequest['clips'][number]>) {
+  if (!assets.some((a) => ('path' in a ? a.transcript?.length : a.speechSpans?.length))) return plan
+  const clips = new Map(assets.map((a) => [a.id, a]))
+  const panels = companionRanges(plan, clips).flat()
+  for (const shot of plan.shots) {
+    const asset = clips.get(shot.clipId)!
+    const spans = 'path' in asset ? speechSpans(asset) : asset.speechSpans
+    if (!spans?.length) continue
+    const busy: [number, number][] = []
+    for (const other of plan.shots)
+      if (other !== shot && other.clipId === asset.id) busy.push([other.inSec, other.outSec])
+    for (const panel of panels) if (panel.asset.id === asset.id) busy.push([panel.from, panel.to])
+    const length = shot.outSec - shot.inSec
+    const from = speechWindow(shot.inSec, length, asset.durationSec, spans, busy)
+    if (from !== undefined) {
+      shot.inSec = from
+      shot.outSec = from + length
+    }
+  }
+  return plan
+}
+
 function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, library: MusicCatalogProvider) {
   const selected = assets.filter((a) => a.mark === 'must_keep')
   const sorted = assets
@@ -174,20 +249,45 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, lib
   const phase = track.beatsSec[0]!
   let at = 0
   const shots: EditShot[] = selected.map((a, i) => {
-    const speed = a.fps >= 50 && a.motion > 0.23 && fps <= 30 ? 0.5 : 1
+    const speed = !a.transcript?.length && a.fps >= 50 && a.motion > 0.23 && fps <= 30 ? 0.5 : 1
     const ideal = Math.min(
       rules.shotSeconds.max,
       Math.max(rules.shotSeconds.min, (duration * weights[i]!) / sum),
     )
     const max = a.durationSec / speed
     const nearest = phase + Math.round((at + ideal - phase) / beat) * beat - at
-    const length = Math.min(
+    let length = Math.min(
       max,
       rules.shotSeconds.max,
       nearest < rules.shotSeconds.min ? nearest + beat : nearest,
     )
+    const spans = speechSpans(a)
+    if (spans.length) {
+      // Try nearby beats before accepting a partial sentence. The end of
+      // the source is also a legal cut when a full take fits the shot limit.
+      const choices = [
+        length,
+        ...Array.from(
+          { length: Math.ceil(rules.shotSeconds.max / beat) },
+          (_, n) => nearest + (n + 1) * beat,
+        ),
+        ...Array.from(
+          { length: Math.ceil(rules.shotSeconds.max / beat) },
+          (_, n) => nearest - (n + 1) * beat,
+        ),
+        max,
+      ]
+      const whole = choices
+        .filter((n) => n >= rules.shotSeconds.min && n <= Math.min(max, rules.shotSeconds.max))
+        .sort((a, b) => Math.abs(a - length) - Math.abs(b - length))
+        .find((n) => speechWindow(a.bestSec - n / 2, n, max, spans) !== undefined)
+      if (whole !== undefined) length = whole
+    }
     const source = Math.min(a.durationSec, length * speed)
-    const inSec = Math.min(a.durationSec - source, Math.max(0, a.bestSec - source / 2))
+    const preferred = Math.min(a.durationSec - source, Math.max(0, a.bestSec - source / 2))
+    const inSec = spans.length
+      ? (speechWindow(preferred, source, a.durationSec, spans) ?? preferred)
+      : preferred
     at += length
     return {
       slotId: 'shot-' + (i + 1),
@@ -300,6 +400,19 @@ const geminiResponse = z.object({
     )
     .min(1),
 })
+export function modelContent(raw: string, gemini: boolean): unknown {
+  const json: unknown = JSON.parse(raw)
+  const content = gemini
+    ? geminiResponse
+        .parse(json)
+        .candidates[0]!.content.parts.filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('')
+    : openResponse.parse(json).choices[0]!.message.content
+  const trimmed = content.trim()
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed)
+  return JSON.parse(fenced?.[1] ?? trimmed)
+}
 function apiBase(base: string) {
   const url = new URL(base)
   if (
@@ -315,7 +428,7 @@ function apiBase(base: string) {
     throw new Error('Expected HTTPS API base or local test server')
   return url.href.replace(/\/$/, '')
 }
-function connection(director: Upstream, env: NodeJS.ProcessEnv) {
+export function connection(director: Upstream, env: NodeJS.ProcessEnv) {
   const prefix = director.toUpperCase()
   const key = env[prefix + '_API_KEY']?.trim()
   if (!key) throw new Error('Missing ' + prefix + '_API_KEY')
@@ -416,17 +529,7 @@ async function request(
       throw new Error('Director HTTP ' + response.status)
     }
     try {
-      const json: unknown = JSON.parse(raw)
-      const content = gemini
-        ? geminiResponse
-            .parse(json)
-            .candidates[0]!.content.parts.filter((p) => !p.thought && typeof p.text === 'string')
-            .map((p) => p.text)
-            .join('')
-        : openResponse.parse(json).choices[0]!.message.content
-      const trimmed = content.trim()
-      const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed)
-      return JSON.parse(fenced?.[1] ?? trimmed)
+      return modelContent(raw, gemini)
     } catch {
       throw new Error('Invalid director JSON')
     }
@@ -452,9 +555,11 @@ function describe(assets: MediaAsset[]) {
       width,
       height,
       voiceEnergySec,
+      transcript,
     }) => ({
       orientation: height > width ? 'portrait' : 'landscape',
       voiceSegmentCount: voiceEnergySec.length,
+      ...(transcript?.length && { speechSpans: transcript.slice(0, 64).map((s) => [s.startSec, s.endSec]) }),
       id,
       durationSec,
       fps,
@@ -515,8 +620,8 @@ async function online(
   const result = await request(c, c.model, prompt, images, o)
   return validatePlan(applyDirectives(result, o), { assets: candidates, musicMeta: meta })
 }
-function directives({ copyMode, previewHook, allowSplits }: EditorialOptions) {
-  return { copyMode, previewHook, allowSplits }
+function directives({ copyMode, previewHook, allowSplits, captions }: EditorialOptions) {
+  return { copyMode, previewHook, allowSplits, captions }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -528,6 +633,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function applyDirectives(input: unknown, options: EditorialOptions) {
   if (!isRecord(input) || !Array.isArray(input.shots)) return input
   const mode = options.copyMode ?? input.copyMode
+  const clean = { ...input }
+  delete clean.captions
   const shots = input.shots.map((raw: unknown) => {
     if (!isRecord(raw)) return raw
     const shot = { ...raw }
@@ -540,7 +647,8 @@ function applyDirectives(input: unknown, options: EditorialOptions) {
     return shot
   })
   return {
-    ...input,
+    ...clean,
+    ...(options.captions !== undefined && { captions: options.captions }),
     shots,
     ...(options.previewHook !== undefined && { previewHook: options.previewHook }),
     ...(options.copyMode !== undefined && { copyMode: options.copyMode }),
@@ -554,7 +662,7 @@ function planPrompt(clips: unknown[], duration: number, o: DirectOptions, meta?:
     'When allowSplits is false omit layout and companionClipIds. Omit note unless editorial, and omit chapterTitle in minimal mode. Respect previewHook even when false.',
     "Choose the user's requested format, track and grade where given. Keep cuts on musical beats, particularly through the climax.",
     'Return only JSON matching this schema. Use at least two shots. Images follow list order.',
-    JSON.stringify(z.toJSONSchema(PlanFields.omit({ cover: true }), { io: 'input' })),
+    JSON.stringify(z.toJSONSchema(PlanFields.omit({ cover: true, captions: true }), { io: 'input' })),
     JSON.stringify({
       editorialRules: rules,
       ...directives(o),
@@ -591,7 +699,7 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
     const legacy =
       input.copyMode === undefined && input.previewHook === undefined && input.allowSplits === undefined
     const options: EditorialOptions = legacy
-      ? { copyMode: 'minimal', previewHook: false, allowSplits: false }
+      ? { copyMode: 'minimal', previewHook: false, allowSplits: false, captions: input.captions }
       : directives(input)
     const prompt = planPrompt(clips, durationSec, { ...format, ...options }, input.musicMeta)
     const result = await request(c, c.model, prompt, thumbnails, { signal, managed: true })
@@ -599,7 +707,7 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
     const clean = applyDirectives(result, options)
     if (!input.musicMeta && isRecord(clean)) delete clean.musicCues
     const plan = validatePlan(clean, catalog)
-    const output = validatePlan(
+    const formatted = validatePlan(
       {
         ...plan,
         ...format,
@@ -607,6 +715,7 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
       },
       catalog,
     )
+    const output = validatePlan(snapSpeech(formatted, clips), catalog)
     if (JSON.stringify(output).includes(c.key)) throw new Error('Unsafe model output')
     if (legacy) {
       delete output.previewHook
@@ -703,9 +812,10 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
         ? await cloudPlan(assets, duration, o, musicMeta(track))
         : await online(assets, director, duration, o, musicMeta(track))
   o.signal?.throwIfAborted()
-  return validatePlan(
+  const output = validatePlan(
     {
       ...plan,
+      ...(o.captions !== undefined && { captions: o.captions }),
       ...(o.previewHook !== undefined && { previewHook: o.previewHook }),
       ...(o.copyMode !== undefined && { copyMode: o.copyMode }),
       ...(o.gradeId && { gradeId: o.gradeId }),
@@ -717,4 +827,5 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
     },
     catalog,
   )
+  return assets.some((a) => a.transcript?.length) ? validatePlan(snapSpeech(output, assets), catalog) : output
 }

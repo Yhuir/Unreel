@@ -54,6 +54,7 @@ const tiers = [
 ] as const
 export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
   const { library, film, credits, task } = useProject()
+  const [onlineAudio, setOnlineAudio] = useState(false)
   const [cloud, setCloud] = useState(false)
   useEffect(() => {
     if (settingsOpen || task) return
@@ -61,6 +62,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
     void send({ type: 'settings' }).then((reply) => {
       if (!current || reply.type !== 'settings') return
       setCloud(reply.settings.director === 'cloud')
+      setOnlineAudio(!['cloud', 'local'].includes(reply.settings.director))
       update({ credits: reply.settings.account?.credits })
     })
     return () => {
@@ -79,6 +81,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
   const [durationSec, duration] = useState<Options['durationSec']>(50)
   const [copyMode, setMode] = useState(film?.plan.copyMode ?? 'editorial')
   const [previewHook, setHook] = useState(film?.plan.previewHook ?? true)
+  const [captions, setCaptions] = useState(film?.plan.captions ?? true)
   const [allowSplits, setSplits] = useState(true)
   const [card, setCard] = useState<Card>(
     film?.plan.title ?? {
@@ -178,7 +181,17 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
             />
             杂志拼图
           </label>
+          <label>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={captions}
+              onChange={(e) => setCaptions(e.target.checked)}
+            />
+            口播字幕
+          </label>
         </div>
+        {onlineAudio && captions && <small role="status">检测到人声时，将音频发送至所选 API 转写。</small>}
         <TitleFields card={card} onChange={setCard} />
         <fieldset>
           <legend>配乐</legend>
@@ -224,6 +237,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
                 copyMode,
                 previewHook,
                 allowSplits,
+                captions,
                 durationSec,
                 gradeId,
                 musicTrackId,

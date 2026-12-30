@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, stat, writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
@@ -84,6 +84,51 @@ it('keeps slot copy and panels consistent through ten consecutive edits and comp
     expect(current.shots[0]?.note?.text).toBe('再会')
     expect(current.shots.at(-1)?.chapterTitle).toBeUndefined()
     expect((await compileToOpenFilm(catalog, current, { project })).starts).toEqual([0, 2, 4])
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
+})
+
+it('regenerates captions from remaining primary sources after replacement and removal', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'unreel-edit-speech-'))
+  try {
+    const assets = await Promise.all(
+      Array.from('abcd', async (id) => {
+        const path = join(project, id + '.mov')
+        await writeFile(path, id)
+        const { size, mtimeMs } = await stat(path)
+        return clip(id, {
+          path,
+          size,
+          mtimeMs,
+          bestSec: 1,
+          transcript: [{ startSec: 0.25, endSec: 1.25, text: 'spoken-' + id }],
+        })
+      }),
+    )
+    const catalog = { directory: project, assets }
+    const base = EditPlanSchema.parse({
+      ...plan,
+      captions: true,
+      shots: assets
+        .slice(0, 3)
+        .map(({ id }) => ({ slotId: id, clipId: id, inSec: 0, outSec: 2, alternativeClipIds: ['d'] })),
+    })
+    async function captions(edit: typeof base) {
+      const film = await compileToOpenFilm(catalog, edit, { project })
+      return readFile(join(film.root, 'captions.vtt'), 'utf8')
+    }
+    const first = await captions(base)
+    expect(first).toMatch(/00:00:04.250 --> 00:00:05.250[^\n]*\nspoken-c/)
+    const replaced = revise(base, catalog, { kind: 'replace', slot: 'b', clip: 'd' })
+    const second = await captions(replaced)
+    expect(second).not.toContain('spoken-b')
+    expect(second).toMatch(/00:00:02.250 --> 00:00:03.250[^\n]*\nspoken-d/)
+    const removed = revise(replaced, catalog, { kind: 'remove', slot: 'b' })
+    const third = await captions(removed)
+    expect(third).not.toMatch(/spoken-[bd]/)
+    expect(third).toMatch(/00:00:02.250 --> 00:00:03.250[^\n]*\nspoken-c/)
+    expect(third.match(/-->/g)).toHaveLength(2)
   } finally {
     await rm(project, { recursive: true, force: true })
   }

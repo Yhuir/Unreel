@@ -103,6 +103,7 @@ const model = createServer(async (req, res) => {
     : mode === 'editorial' || mode === 'invalidSplit'
       ? {
           ...plan,
+          captions: true,
           previewHook: true,
           copyMode: 'editorial',
           shots: plan.shots.map((s, i) => ({
@@ -721,3 +722,48 @@ it.each(['music-tail', 'music-adjacent'])(
     expect(await (await me(token)).json()).toMatchObject({ user: { credits: 10 } })
   },
 )
+
+it('keeps bounded speech timing metadata and client-owned captions across the gateway', async () => {
+  const { token } = await register()
+  const body = {
+    ...example,
+    captions: true,
+    clips: example.clips.map((c) => ({ ...c, speechSpans: [[1, 2.5]] })),
+  }
+  for (const speechSpans of [[[1, 7]], [[2, 1]], Array(65).fill([0, 1]), [[1, 2, 'private']]]) {
+    const invalid = await post(
+      'ai/direct',
+      { ...body, clips: body.clips.map((c) => ({ ...c, speechSpans })) },
+      bearer(token),
+    )
+    expect(invalid.status).toBe(400)
+  }
+  expect(upstream).toHaveLength(0)
+  const response = await post('ai/direct', body, bearer(token))
+  expect(response.status).toBe(200)
+  const result = await response.json()
+  expect(result.plan.captions).toBe(true)
+  expect(result.plan.shots[0].inSec).toBeCloseTo(0.5)
+  expect(result.plan.shots[0].outSec).toBeCloseTo(2.5)
+  const prompt = JSON.parse(upstream[0]!.body).messages[0].content[0].text as string
+  expect(prompt).toContain('"speechSpans":[[1,2.5]]')
+})
+
+it('returns a valid full-length trim at the last available speech boundary', async () => {
+  const { token } = await register()
+  const durationSec = 5.99999995
+  const body = {
+    ...example,
+    captions: true,
+    clips: example.clips.map((c) => ({ ...c, durationSec, speechSpans: [[4, durationSec]] })),
+  }
+  const response = await post('ai/direct', body, bearer(token))
+  expect(response.status).toBe(200)
+  const { plan: edit } = await response.json()
+  expect(edit.shots).toHaveLength(2)
+  for (const shot of edit.shots) {
+    expect(shot.inSec).toBe(durationSec - 2)
+    expect(shot.outSec).toBe(durationSec)
+    expect(shot.outSec - shot.inSec).toBe(2)
+  }
+})

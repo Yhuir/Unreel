@@ -490,6 +490,13 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
             ? info.capturedAt
             : new Date(Number.isFinite(info.date) ? info.date : mtimeMs).toISOString()
         asset = MediaAssetSchema.parse({ ...info, path, thumbnail, capturedAt, size, mtimeMs, mark })
+        if (
+          prior?.transcript &&
+          prior.size === size &&
+          prior.mtimeMs === mtimeMs &&
+          prior.fingerprint === asset.fingerprint
+        )
+          asset.transcript = prior.transcript
       } catch (error) {
         signal.throwIfAborted()
         // Source damage is recoverable. Missing binaries and filesystem failures are not.

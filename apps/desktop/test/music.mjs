@@ -26,6 +26,7 @@ const { outputFiles } = await build({
     window.unreel={send:async request=>{
       if(request.type==='importMusic')return {type:'music',track}
       if(request.type==='generate'){
+        window.captions=request.options.captions
         const plan={...request.options,shots:clips.map(({id})=>({slotId:id,clipId:id,alternativeClipIds:[]}))}
         const film={plan,starts:[0,3]}
         root.render(<Screen film={film}/>)
@@ -55,9 +56,14 @@ try {
   await button('导入本地音乐').click()
   await button(/Song.*96 BPM/).waitFor()
   assert.equal(await button(/Song.*96 BPM/).getAttribute('aria-pressed'), 'true')
+  const captions = page.getByRole('switch', { name: '口播字幕' })
+  assert.equal(await captions.isChecked(), true)
+  await captions.press('Space')
+  assert.equal(await captions.isChecked(), false)
   await button('开始制作').click()
   const select = page.getByLabel('切换配乐')
   await select.waitFor()
+  assert.equal(await page.evaluate(() => window.captions), false)
   assert.equal(await select.inputValue(), 'local-song')
   assert.equal(await select.locator('option').count(), tracks.length + 1)
   await select.selectOption('gondola')

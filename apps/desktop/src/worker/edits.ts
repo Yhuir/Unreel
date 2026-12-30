@@ -1,4 +1,11 @@
-import { editorialRules, musicWindows, validatePlan, type EditPlan, type MediaCatalog } from '@unreel/core'
+import {
+  snapSpeech,
+  editorialRules,
+  musicWindows,
+  validatePlan,
+  type EditPlan,
+  type MediaCatalog,
+} from '@unreel/core'
 import type { Change } from '../shared/contracts'
 
 export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): EditPlan {
@@ -74,5 +81,5 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
       break
     }
   }
-  return validatePlan(next, catalog)
+  return validatePlan(change.kind === 'replace' ? snapSpeech(next, catalog.assets) : next, catalog)
 }

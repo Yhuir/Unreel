@@ -132,6 +132,8 @@ export function Screen({ film }: { film: Film }) {
         分镜
         <span>
           {plan.shots.length} 个镜头
+          {film.hasCaptions && ' · 口播字幕'}
+          {film.captionWarning && <span role="status"> · {film.captionWarning}</span>}
           {film.previewDurationSec ? ' · 预告 ' + Number(film.previewDurationSec.toFixed(1)) + ' 秒' : ''}
         </span>
       </h2>
@@ -171,7 +173,7 @@ export function Screen({ film }: { film: Film }) {
       {panel === 'cover' && <CoverDialog close={close} />}
       {panel === 'export' && (
         <Modal name="导出影片" close={close}>
-          <p>MP4 · Rec.709</p>
+          <p>MP4 · Rec.709{film.hasCaptions && ' · 含口播字幕'}</p>
           <label className="with-cover">
             <input type="checkbox" checked={withCover} onChange={(e) => setWithCover(e.target.checked)} />
             同时保存 3:4 封面 JPG

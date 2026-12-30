@@ -35,9 +35,11 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
     assets: catalog.assets.map((a) => ({ ...a, size: a.size + 10, mtimeMs: 99 })),
   }
   vi.mocked(scanDirectory).mockResolvedValue(catalog)
-  vi.mocked(runPipeline).mockResolvedValue({ catalog: updated, plan, film: { root: cache } } as Awaited<
-    ReturnType<typeof runPipeline>
-  >)
+  vi.mocked(runPipeline).mockResolvedValue({
+    catalog: updated,
+    plan,
+    film: { root: cache, hasCaptions: false },
+  } as Awaited<ReturnType<typeof runPipeline>>)
   vi.mocked(compileToOpenFilm).mockRejectedValue(new Error('stop before rendering'))
   const messages: WorkerMessage[] = []
   const port = Object.assign(new EventEmitter(), {
@@ -61,9 +63,19 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
         type: 'generate',
         director: 'local',
         env: {},
-        options: { durationSec: 50, gradeId: 'south-sun', musicTrackId: 'postcards', titleCard: null },
+        options: {
+          captions: false,
+          durationSec: 50,
+          gradeId: 'south-sun',
+          musicTrackId: 'postcards',
+          titleCard: null,
+        },
       }),
-    ).toMatchObject({ type: 'film', film: { starts: [6, 8], previewDurationSec: 6 } })
+    ).toMatchObject({ type: 'film', film: { starts: [6, 8], previewDurationSec: 6, hasCaptions: false } })
+    expect(vi.mocked(runPipeline).mock.lastCall?.[1]).toMatchObject({
+      captions: false,
+      modelDir: join(cache, '..', 'models'),
+    })
     expect(vi.mocked(cutsFor).mock.lastCall?.[1]).toBe(updated)
     const spec = CoverSpecSchema.parse({
       frames: ['a', 'b', 'a'].map((clipId, i) => ({ clipId, atSec: i })),
@@ -101,6 +113,7 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
       fps: 30,
       starts: [0, 2],
       previewDurationSec: 0,
+      hasCaptions: false,
     })
     const copy = {
       kind: 'copy' as const,
@@ -113,7 +126,7 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
     const before = vi.mocked(compileToOpenFilm).mock.calls.length
     expect(await run({ type: 'edit', change: copy })).toMatchObject({
       type: 'film',
-      film: { plan: { shots: copy.shots } },
+      film: { hasCaptions: false, plan: { shots: copy.shots } },
     })
     expect(compileToOpenFilm).toHaveBeenCalledTimes(before + 1)
     expect(renderAndVerify).toHaveBeenCalledTimes(1)

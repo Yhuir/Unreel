@@ -1,6 +1,12 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
-import { type EditPlan, type MediaAsset, type MediaCatalog, type templateIds } from './contracts.js'
+import {
+  speechText,
+  type EditPlan,
+  type MediaAsset,
+  type MediaCatalog,
+  type templateIds,
+} from './contracts.js'
 import { assetRoot, musicCatalog, type MusicCatalogProvider } from './music-catalog.js'
 import { media } from './media.js'
 import {
@@ -15,14 +21,9 @@ import { stageGrades } from './color-match.js'
 import { cameraShake, bindSource } from './openfilm-adapter.js'
 
 const fixed = (n: number) => Number(n.toFixed(9))
-const escapeText = (s: string) =>
-  s
-    .trim()
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
+const escapeCue = (s: string) =>
+  s.trim().replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+const escapeText = (s: string) => escapeCue(s).replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 
 type Cut = { asset: MediaAsset; start: number; end: number; from: number; to: number; speed: number }
 
@@ -109,8 +110,13 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
     // Preserve the trim if a transient falls just after the last usable frame.
     const beat = track.beatsSec.findLast((t) => t <= local + 0.08)
     const aligned = beat === undefined ? max : Math.round((origin + cycle + beat) * fps) - frame
+    const alignedEnd = shot.inSec + (Math.min(max, aligned) / fps) * shot.speed
+    const interrupts = asset.transcript?.some((s) => s.startSec < alignedEnd && s.endSec > alignedEnd)
     const count =
-      index < plan.shots.length - 1 && aligned >= fps * rules.shotSeconds.min && max - aligned <= remaining
+      !interrupts &&
+      index < plan.shots.length - 1 &&
+      aligned >= fps * rules.shotSeconds.min &&
+      max - aligned <= remaining
         ? Math.min(max, aligned)
         : max
     remaining -= max - count
@@ -133,6 +139,47 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
   }
   // Preserve the public array of body cuts used by cover selection and older clients.
   return Object.assign(body, { preview, previewDurationSec, starts: body.map((c) => c.start) })
+}
+
+// Even a single ASR interval may contain enough pauses for renderer VAD
+// to exceed FFmpeg's aeval expression limit. Use bounded linear ramps
+// whenever we have timing evidence, with the same 12 dB reduction.
+function narrationLevels(cuts: Cut[], start: number, length: number) {
+  const dips: [number, number][] = []
+  for (const cut of cuts) {
+    const spans = cut.asset.transcript?.length
+      ? cut.asset.transcript.map(({ startSec, endSec }) => [startSec, endSec] as const)
+      : cut.asset.steadyAmbience
+        ? []
+        : cut.asset.voiceEnergySec
+    for (const [a, b] of spans) {
+      const from = Math.max(0, cut.start - start + (Math.max(a, cut.from) - cut.from) / cut.speed)
+      const to = Math.min(length, cut.start - start + (Math.min(b, cut.to) - cut.from) / cut.speed)
+      if (to <= from) continue
+      const last = dips.at(-1)
+      if (last && from - last[1] < 1.2) last[1] = Math.max(last[1], to)
+      else dips.push([from, to])
+    }
+  }
+  if (!dips.length) return { audio: { duck: 12 } }
+  // Bound the expression even for very long scores by holding through short pauses.
+  while (dips.length > 32) {
+    let closest = 1
+    for (let i = 2; i < dips.length; i++)
+      if (dips[i]![0] - dips[i - 1]![1] < dips[closest]![0] - dips[closest - 1]![1]) closest = i
+    dips[closest - 1]![1] = dips[closest]![1]
+    dips.splice(closest, 1)
+  }
+  const levels = new Map<number, number>()
+  for (const [from, to] of dips) {
+    const a = Math.round(from * 1000) / 1000,
+      b = Math.round(to * 1000) / 1000
+    if (a > 0) levels.set(Math.max(0, a - 0.18), 1)
+    levels.set(a, 0.2512)
+    levels.set(b, 0.2512)
+    if (length - b >= 0.001) levels.set(Math.min(length, b + 0.65), 1)
+  }
+  return { volume: [...levels] }
 }
 
 async function music(
@@ -185,7 +232,7 @@ async function music(
         Math.min(length * 0.45, !last ? 0.12 : chapters[index + 1] ? 1.2 : 0.85),
       ]
       segments.push(
-        `<audio id="music-${segments.length}" data-sound-role="music" at="${fixed(start)}" src="${src}#t=0,${fixed(length)}" overrides='[${JSON.stringify({ fade, audio: { duck: 12 } })}]'></audio>`,
+        `<audio id="music-${segments.length}" data-sound-role="music" at="${fixed(start)}" src="${src}#t=0,${fixed(length)}" overrides='[${JSON.stringify({ fade, ...narrationLevels(cuts, start, length) })}]'></audio>`,
       )
       start += length
       repeat = true
@@ -203,6 +250,7 @@ export interface CompiledFilm {
   frames: number
   starts: number[]
   previewDurationSec: number
+  hasCaptions: boolean
   sampleFrames?: number[]
 }
 export async function compileToOpenFilm(
@@ -276,7 +324,7 @@ export async function compileToOpenFilm(
         video[j]!.push(
           `<video data-openfilm-frame-cut="${plan.targetFps}" id="v${key}" at="${fixed(start)}" src="${src}#t=${fixed(cell.from)},${fixed(cell.to)}" speed="${cell.speed}" muted style="object-fit: cover; ${boxes[j]}${steady}--of-lut: ${styles.get(cell.asset.id)!}"></video>`,
         )
-        if (j || !asset.hasAudio) continue
+        if (j || !asset.hasAudio || (index < 0 && asset.transcript?.length)) continue
         // A split shares the primary soundtrack. Adjacent J-cuts alternate lanes.
         const lead = Math.min(rules.leadSeconds, from / speed, start - (all[i - 1]?.start ?? 0))
         const fade = Math.min(rules.leadSeconds, Math.floor((end - start) * 500) / 1000)
@@ -321,8 +369,10 @@ export async function compileToOpenFilm(
         )
       }
     }
+    const captions = await captionTrack(root, plan, cuts, signal)
     const tracks = [
-      await titleTrack(root, plan, cuts),
+      captions.track,
+      await titleTrack(root, plan, cuts, captions.active),
       ...video.map((lane) => lane.join('\n')),
       paper.join('\n'),
       ...ambient.map((a) => a.join('\n')),
@@ -342,6 +392,7 @@ ${tracks
       height,
       starts: cuts.starts,
       previewDurationSec: cuts.previewDurationSec,
+      hasCaptions: captions.active.size > 0,
       sampleFrames: all.map((c) => Math.floor(((c.start + c.end) * plan.targetFps) / 2)),
       fps: plan.targetFps,
       frames: Math.round(duration * plan.targetFps),
@@ -378,7 +429,90 @@ type Card = {
   secondary?: string
   number?: string
 }
-async function titleTrack(root: string, plan: EditPlan, cuts: ReturnType<typeof cutsFor>) {
+const captionStyle = `::cue {
+  background: transparent;
+  padding: 0;
+  color: rgba(255, 253, 248, 0.96);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.72), 0 0 2px rgba(0, 0, 0, 0.6);
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  font-size: min(3.65cqh, 4.15cqw);
+  font-weight: 500;
+  line-height: 1.38;
+}`
+
+// Count a Latin character as about half an ideograph. Page longer
+// sentences over their own interval instead of stacking extra rows.
+function captionPages(text: string) {
+  const chars = Array.from(speechText(text))
+  const lines: string[] = []
+  while (chars.length) {
+    let width = 0,
+      end = 0,
+      boundary = 0
+    for (const c of chars) {
+      width += /[ -~]/.test(c) ? 0.56 : 1
+      if (width > 18) break
+      end++
+      if (/[\s，。！？、,;.!?]/u.test(c)) boundary = end
+    }
+    if (end < chars.length && boundary >= end / 2) {
+      end = boundary
+      if (chars.length - end < 8) {
+        const middle = chars.findIndex((c, i) => i >= chars.length / 2 - 2 && /\s/.test(c))
+        if (middle > 0 && middle < end) end = middle + 1
+      }
+    }
+    const line = chars.splice(0, end).join('').trim()
+    if (line) lines.push(escapeCue(line))
+  }
+  const pages: string[] = []
+  for (let i = 0; i < lines.length; i += 2) pages.push(lines.slice(i, i + 2).join('\n'))
+  return pages
+}
+
+type Cue = { id: string; start: number; end: number; settings: string; text: string }
+async function captionTrack(root: string, plan: EditPlan, cuts: Cut[], signal?: AbortSignal) {
+  const active = new Set<Cut>()
+  const cues: Cue[] = []
+  if (!plan.captions) return { track: '', active }
+  for (const cut of cuts) {
+    for (const segment of cut.asset.transcript ?? []) {
+      const start = cut.start + (Math.max(segment.startSec, cut.from) - cut.from) / cut.speed
+      const end = Math.min(cut.end, cut.start + (segment.endSec - cut.from) / cut.speed)
+      if (end <= start) continue
+      const pages = captionPages(segment.text)
+      const at = (i: number) => Math.round(1000 * (start + ((end - start) * i) / pages.length)) / 1000
+      for (const [i, text] of pages.entries()) {
+        if (at(i + 1) <= at(i)) continue
+        active.add(cut)
+        cues.push({
+          id: String(cues.length + 1),
+          start: at(i),
+          end: at(i + 1),
+          settings: 'line:91%,end position:50% size:90% align:center',
+          text,
+        })
+      }
+    }
+  }
+  if (!cues.length) return { track: '', active }
+  const {
+    writeVtt,
+  }: {
+    writeVtt(data: {
+      header: string
+      notes: string[]
+      regions: string[]
+      styles: string[]
+      cues: Cue[]
+    }): string
+  } = await import(String('openfilm/kernel/webvtt'))
+  const vtt = writeVtt({ header: 'WEBVTT', notes: [], regions: [], styles: [captionStyle], cues })
+  await writeFile(join(root, 'captions.vtt'), vtt, { signal })
+  return { track: '<track kind="captions" src="captions.vtt" label="口播字幕">', active }
+}
+
+async function titleTrack(root: string, plan: EditPlan, cuts: ReturnType<typeof cutsFor>, active: Set<Cut>) {
   const cards = new Map<Cut, Card[]>()
   function add(cut: Cut, card: Card) {
     const group = cards.get(cut) ?? []
@@ -399,7 +533,7 @@ async function titleTrack(root: string, plan: EditPlan, cuts: ReturnType<typeof 
   for (const [i, shot] of plan.shots.entries()) {
     if (shot.chapterTitle)
       add(cuts[i]!, { ...shot.chapterTitle, id: 'chapter-' + i, template: 'chapter-card' })
-    if (shot.note)
+    if (shot.note && (shot.note.style === 'detail-callout' || !active.has(cuts[i]!)))
       add(cuts[i]!, { id: 'note-' + i, template: shot.note.style ?? 'prose-note', primary: shot.note.text })
   }
   if (title && (title.templateId === 'ending-card' || plan.copyMode === 'editorial')) {

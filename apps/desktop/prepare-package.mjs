@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, cp, copyFile, access, stat } from 'node:fs/promises'
+import { mkdir, cp, copyFile, access, stat, readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import sharp from 'sharp'
 import { assetRoot, cinematicMemories, skillIds } from '@unreel/core'
@@ -64,3 +64,11 @@ for (const file of [
 await access(join(assetRoot, 'director-skill.md'))
 for (const template of cinematicMemories.templates) await access(join(assetRoot, template + '.html'))
 for (const skill of skillIds) await access(join(assetRoot, 'skills', skill + '.md'))
+
+// Speech models belong in userData/models, never in staged application resources.
+for (const dir of ['dist', assetRoot, join(engine, 'models')]) {
+  for (const file of await readdir(dir, { recursive: true })) {
+    if (/(?:ggml[-_]|whisper).+\.(?:bin|gguf|onnx)$/i.test(file))
+      throw new Error('Unexpected speech model in package resources')
+  }
+}

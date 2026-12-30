@@ -21,6 +21,7 @@ export const templateIds = [
 export const EditorialOptionsSchema = z.strictObject({
   copyMode: z.enum(['minimal', 'chapters', 'editorial']).optional(),
   previewHook: z.boolean().optional(),
+  captions: z.boolean().optional(),
   allowSplits: z.boolean().optional(),
 })
 export type EditorialOptions = z.infer<typeof EditorialOptionsSchema>
@@ -66,6 +67,21 @@ export const CoverSpecSchema = z.strictObject({
   gradeId: GradeIdSchema.optional(),
 })
 export type CoverSpec = z.infer<typeof CoverSpecSchema>
+export function speechText(text: string) {
+  return text.replace(/[\s\p{Cc}]+/gu, ' ').trim()
+}
+export const TranscriptSegmentSchema = z
+  .strictObject({
+    startSec: seconds,
+    endSec: positive,
+    text: z.string().trim().min(1).max(200),
+  })
+  .refine((s) => s.endSec > s.startSec)
+export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>
+export const TranscriptSchema = z
+  .array(TranscriptSegmentSchema)
+  .max(2048)
+  .refine((rows) => rows.every((row, i) => !i || row.startSec >= rows[i - 1]!.endSec), 'Overlapping speech')
 export const MediaAssetSchema = z.object({
   id,
   path: z.string().min(1),
@@ -94,6 +110,7 @@ export const MediaAssetSchema = z.object({
   steadyAmbience: z.boolean().default(false),
   activeSec: z.array(span),
   voiceEnergySec: z.array(span),
+  transcript: TranscriptSchema.optional(),
 })
 export type MediaAsset = z.infer<typeof MediaAssetSchema>
 const sections = z.strictObject({ intro: seconds, build: seconds, climax: seconds, outro: seconds })
@@ -264,20 +281,27 @@ export const cloudTiers = {
 } as const
 export type CloudTier = keyof typeof cloudTiers
 const publicId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-const summary = z.strictObject({
-  id: publicId,
-  durationSec: positive,
-  fps: positive,
-  mark: z.enum(['auto', 'must_keep']),
-  orientation: z.enum(['portrait', 'landscape']),
-  voiceSegmentCount: z.int().nonnegative(),
-  day: int,
-  brightness: unit,
-  sharpness: unit,
-  motion: unit,
-  audioActivity: unit,
-  bestSec: seconds,
-})
+const summary = z
+  .strictObject({
+    id: publicId,
+    durationSec: positive,
+    fps: positive,
+    mark: z.enum(['auto', 'must_keep']),
+    orientation: z.enum(['portrait', 'landscape']),
+    voiceSegmentCount: z.int().nonnegative(),
+    speechSpans: z.array(span).max(64).optional(),
+    day: int,
+    brightness: unit,
+    sharpness: unit,
+    motion: unit,
+    audioActivity: unit,
+    bestSec: seconds,
+  })
+  .refine(
+    ({ speechSpans, durationSec }) =>
+      !speechSpans ||
+      speechSpans.every(([a, b], i) => a < b && b <= durationSec && (!i || a >= speechSpans[i - 1]![1])),
+  )
 const thumbnail = z.base64().refine((value) => {
   const jpeg = Buffer.from(value, 'base64')
   // Scanner emits metadata-free MJPEG. Reject EXIF/XMP (APP1), including GPS.

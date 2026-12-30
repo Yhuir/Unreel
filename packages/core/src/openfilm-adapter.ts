@@ -2,7 +2,8 @@
 // Use the film plugin directly in a private process with its own link registry and no credentials.
 import { MediaError } from './media.js'
 import { createHash } from 'node:crypto'
-import { execFileSync, fork } from 'node:child_process'
+import { runtimeEnvironment, terminateTree } from './process-tree.js'
+import { fork } from 'node:child_process'
 import fs, { realpath } from 'node:fs/promises'
 import { join, isAbsolute, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -272,72 +273,19 @@ if (process.env.UNREEL_ENGINE_WORKER === '1' && process.send) {
   })
 }
 
-function terminateTree(pid: number) {
-  if (process.platform === 'win32') {
-    execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-    return
-  }
-  // Playwright can start a separate process group. Kill these groups first,
-  // then the worker's, without signalling the invoking app.
-  const groups = new Set<number>()
-  try {
-    const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).trim().split('\n')
-    const children = new Map<number, number[]>()
-    for (const row of rows) {
-      const [id, parent, group] = row.trim().split(/\s+/).map(Number)
-      if (!id || !parent || !group) continue
-      const list = children.get(parent) ?? []
-      list.push(id)
-      children.set(parent, list)
-      if (id === group) groups.add(id)
-    }
-    const descendants = [pid]
-    for (const parent of descendants) descendants.push(...(children.get(parent) ?? []))
-    for (const id of descendants.reverse()) if (id !== pid && groups.has(id)) killGroup(id)
-  } finally {
-    killGroup(pid)
-  }
-}
-function killGroup(pid: number) {
-  try {
-    process.kill(-pid, 'SIGKILL')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-  }
-}
-
 export function runEngine(job: EngineJob, options: EngineOptions = {}): Promise<string> {
   const { signal, onProgress } = options
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = {
+      ...runtimeEnvironment(),
+      ...(process.env.PLAYWRIGHT_BROWSERS_PATH && {
+        PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+      }),
       UNREEL_ENGINE_WORKER: '1',
       ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }),
       OPENFILM_HOME: join(job.root, '.engine'),
       OPENFILM_NO_BROWSER: '1',
-    }
-    for (const name of [
-      'PATH',
-      'HOME',
-      'TEMP',
-      'TMP',
-      'TMPDIR',
-      'USERPROFILE',
-      'SystemRoot',
-      'PATHEXT',
-      'ComSpec',
-      'WINDIR',
-      'SystemDrive',
-      'ProgramFiles',
-      'ProgramFiles(x86)',
-      'ProgramData',
-      'HOMEDRIVE',
-      'HOMEPATH',
-      'LOCALAPPDATA',
-      'APPDATA',
-      'PLAYWRIGHT_BROWSERS_PATH',
-    ]) {
-      if (process.env[name]) env[name] = process.env[name]
     }
     const worker = fork(new URL(import.meta.url), [], {
       env,

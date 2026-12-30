@@ -895,7 +895,7 @@ dialog .with-cover input {
 
 .story-options {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(252px, 1.65fr) repeat(3, 1fr);
   align-items: end;
   gap: 18px;
 }
@@ -921,7 +921,7 @@ dialog .with-cover input {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 42px;
+  min-height: 44px;
 }
 .story-options input {
   appearance: none;

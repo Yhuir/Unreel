@@ -25,6 +25,9 @@ async function main() {
       subtitle: { type: 'string' },
       eyebrow: { type: 'string' },
       'contact-sheet': { type: 'string' },
+      captions: { type: 'boolean' },
+      'no-captions': { type: 'boolean' },
+      'model-dir': { type: 'string' },
       software: { type: 'boolean' },
       help: { type: 'boolean' },
     },
@@ -48,7 +51,7 @@ async function main() {
   }
   if (values.help || positionals[0] !== 'render' || positionals.length !== 2 || !values.out) {
     console.log(
-      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music ID | --music-file PATH] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--software]',
+      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music ID | --music-file PATH] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--captions | --no-captions] [--model-dir DIR] [--software]',
     )
     console.log(
       'unreel cover <project> --cover FILE.jpg [--title NAME] [--subtitle TEXT] [--eyebrow TEXT] [--layout editorial-center|handwritten-asym]',
@@ -56,6 +59,7 @@ async function main() {
     if (!values.help) process.exitCode = 2
     return
   }
+  if (values.captions && values['no-captions']) throw new Error('Choose either --captions or --no-captions')
   const director = values.director ? DirectorSchema.parse(values.director) : selectDirector()
   const abort = new AbortController()
   process.once('SIGINT', () => abort.abort())
@@ -71,6 +75,8 @@ async function main() {
       hardware: !values.software,
     }),
     director,
+    captions: !values['no-captions'],
+    modelDir: values['model-dir'],
     project: values.project,
     title: values.title,
     durationSec: z.coerce.number().positive().optional().parse(values.duration),
@@ -91,6 +97,7 @@ async function main() {
         project: result.project,
         director,
         skipped: result.skipped,
+        captionWarning: result.captionWarning,
         quality: result.quality,
         cover: result.cover,
       },
