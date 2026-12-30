@@ -3,6 +3,9 @@ import {
   GradeIdSchema as grade,
   TrackIdSchema as music,
   TitleCardSchema,
+  EditorialOptionsSchema,
+  ChapterTitleSchema,
+  NoteSchema,
   CoverSpecSchema,
   type CoverSpec,
   type GradeId,
@@ -13,6 +16,7 @@ import {
 const id = z.string().min(1).max(128)
 const title = TitleCardSchema.nullable()
 const options = z.strictObject({
+  ...EditorialOptionsSchema.shape,
   gradeId: grade,
   musicTrackId: music,
   titleCard: title,
@@ -23,6 +27,19 @@ const change = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('replace'), slot: id, clip: id }),
   z.strictObject({ kind: z.literal('remove'), slot: id }),
   z.strictObject({ kind: z.literal('title'), title }),
+  z.strictObject({
+    kind: z.literal('copy'),
+    title,
+    shots: z
+      .array(
+        z.strictObject({
+          slotId: id,
+          chapterTitle: ChapterTitleSchema.optional(),
+          note: NoteSchema.optional(),
+        }),
+      )
+      .max(5000),
+  }),
   z.strictObject({ kind: z.literal('grade'), grade }),
   z.strictObject({ kind: z.literal('music'), music }),
 ])
@@ -103,7 +120,7 @@ export type Clip = {
   mark: z.infer<typeof mark>
   poster: string
 }
-export type Film = { plan: EditPlan; starts: number[]; url: string }
+export type Film = { plan: EditPlan; starts: number[]; previewDurationSec?: number; url: string }
 export type Library = {
   looks?: Partial<Record<GradeId, string>>
   clips: Clip[]

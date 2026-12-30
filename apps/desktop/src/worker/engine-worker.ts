@@ -56,10 +56,10 @@ async function size(dir: string): Promise<number> {
   return bytes
 }
 const progress = (step: Progress['step'], fraction = 0) => send({ type: 'progress', step, fraction })
-const view = (plan: EditPlan, catalog: MediaCatalog, output: string): Reply => ({
-  type: 'film',
-  film: { url: grant(output), plan, starts: cutsFor(plan, catalog).map((c) => c.start) },
-})
+function view(plan: EditPlan, catalog: MediaCatalog, output: string): Reply {
+  const { starts, previewDurationSec } = cutsFor(plan, catalog)
+  return { type: 'film', film: { url: grant(output), plan, starts, previewDurationSec } }
+}
 const listen = controller(async (job, cache, signal) => {
   if (job.type === 'size') return { type: 'size', bytes: await size(cache) }
   if (job.type === 'clear') {
@@ -176,6 +176,9 @@ const listen = controller(async (job, cache, signal) => {
   const preview = join(project, randomUUID() + '.mp4')
   if (job.type === 'generate') {
     const result = await runPipeline(root, {
+      copyMode: 'editorial',
+      previewHook: true,
+      allowSplits: true,
       ...job.options,
       director: job.director,
       env: job.env,

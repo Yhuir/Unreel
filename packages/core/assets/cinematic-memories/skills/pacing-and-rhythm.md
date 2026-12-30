@@ -1,0 +1,1 @@
+Hold most shots 1.8–4.5 s. Start wide, tighten the cuts around a downbeat, then let the last action resolve. Align to the last beat inside the source trim. Keep 1× for dialogue, use half speed only with 50+ fps originals. Shorten the piece before repeating a take.

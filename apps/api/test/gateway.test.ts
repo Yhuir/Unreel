@@ -87,13 +87,27 @@ const model = createServer(async (req, res) => {
     return
   }
   const result =
-    mode === 'invalid'
-      ? { ...plan, shots: [] }
-      : mode === 'range'
-        ? { ...plan, shots: plan.shots.map((s) => ({ ...s, outSec: 100 })) }
-        : mode === 'echo'
-          ? { ...plan, shots: plan.shots.map((s, i) => ({ ...s, slotId: env.ANTIGRAVITY_API_KEY + i })) }
-          : plan
+    mode === 'editorial' || mode === 'invalidSplit'
+      ? {
+          ...plan,
+          previewHook: true,
+          copyMode: 'editorial',
+          shots: plan.shots.map((s, i) => ({
+            ...s,
+            role: 'detail',
+            layout: 'split-2',
+            companionClipIds: [mode === 'invalidSplit' ? 'missing' : i ? 'a' : 'b'],
+            chapterTitle: { primary: '第一章' },
+            note: { text: '山间' },
+          })),
+        }
+      : mode === 'invalid'
+        ? { ...plan, shots: [] }
+        : mode === 'range'
+          ? { ...plan, shots: plan.shots.map((s) => ({ ...s, outSec: 100 })) }
+          : mode === 'echo'
+            ? { ...plan, shots: plan.shots.map((s, i) => ({ ...s, slotId: env.ANTIGRAVITY_API_KEY + i })) }
+            : plan
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }))
 })
 let api: ReturnType<typeof serve>
@@ -557,4 +571,68 @@ it('uses only the gateway deadline on managed model requests', async () => {
   } finally {
     timeout.mockRestore()
   }
+})
+
+it('projects v2 upstream output to a strict old client and transmits v2 preferences to the director', async () => {
+  mode = 'editorial'
+  const { token, user } = await register()
+  const legacy = await direct(token, 'legacy')
+  expect(legacy.status).toBe(200)
+  expect(await legacy.json()).toEqual({ plan, credits: 0 })
+  await webhook(orders(user.id))
+  const next = await post(
+    'ai/direct',
+    { ...example, previewHook: false, copyMode: 'chapters', allowSplits: false },
+    bearer(token),
+  )
+  expect(next.status).toBe(200)
+  const response = await next.json()
+  expect(response.plan).toEqual({
+    ...plan,
+    previewHook: false,
+    copyMode: 'chapters',
+    shots: plan.shots.map((s) => ({ ...s, role: 'detail', chapterTitle: { primary: '第一章' } })),
+  })
+  const prompt = JSON.parse(upstream[1]!.body).messages[0].content[0].text as string
+  expect(prompt).toContain('"allowSplits":false')
+  expect(prompt).toContain('"windThreshold":0.45')
+})
+
+it('charges normally for ignored invalid companions on v1 and split-disabled requests, refunding enabled splits', async () => {
+  mode = 'invalidSplit'
+  const { token, user } = await register()
+  const legacy = await direct(token, 'legacy-invalid')
+  expect(legacy.status).toBe(200)
+  expect(await legacy.json()).toEqual({ plan, credits: 0 })
+  const prompt = JSON.parse(upstream[0]!.body).messages[0].content[0].text as string
+  for (const field of ['"allowSplits":false', '"copyMode":"minimal"', '"previewHook":false'])
+    expect(prompt).toContain(field)
+  await webhook(orders(user.id))
+  const send = (allowSplits: boolean) =>
+    post(
+      'ai/direct',
+      {
+        ...example,
+        idempotencyKey: 'split-' + allowSplits,
+        allowSplits,
+        copyMode: 'chapters',
+        previewHook: false,
+      },
+      bearer(token),
+    )
+  const disabled = await send(false)
+  expect(disabled.status).toBe(200)
+  expect((await disabled.json()).plan.shots).toEqual(
+    plan.shots.map((s) => ({ ...s, role: 'detail', chapterTitle: { primary: '第一章' } })),
+  )
+  expect((await logs()).map((l) => l.type)).toEqual(['grant', 'charge', 'purchase', 'charge'])
+  expect((await send(true)).status).toBe(502)
+  expect((await logs()).map((l) => l.type)).toEqual([
+    'grant',
+    'charge',
+    'purchase',
+    'charge',
+    'charge',
+    'refund',
+  ])
 })

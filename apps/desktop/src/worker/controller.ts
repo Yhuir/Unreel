@@ -39,17 +39,19 @@ export function controller(execute: Execute, send: (message: WorkerMessage) => v
           ? cloudMessage(error)
           : detail === 'Cover already exists'
             ? '同名封面已存在，请另选文件名或单独导出封面。'
-            : /must_keep/.test(detail)
-              ? '必留素材不可用，请检查原片或取消标记。'
-              : /distinct usable|eligible clips/.test(detail)
-                ? '至少需要两个不同的可用镜头。'
-                : /ffmpeg ENOENT|ffprobe ENOENT/.test(detail)
-                  ? '找不到视频工具，请检查 FFmpeg 安装。'
-                  : /replace an input/.test(detail)
-                    ? '请另选保存位置，以免覆盖原片。'
-                    : /provider|API|model|director|HTTP/i.test(detail)
-                      ? '选片服务暂时不可用，请检查设置或切换本地模式。'
-                      : '未能完成操作，请检查素材、可用空间和视频工具后重试。'
+            : /Invalid copy slot|Shot too short for copy/.test(detail)
+              ? '文案与当前分镜不匹配，请检查镜头和文字。'
+              : /must_keep/.test(detail)
+                ? '必留素材不可用，请检查原片或取消标记。'
+                : /distinct usable|eligible clips/.test(detail)
+                  ? '至少需要两个不同的可用镜头。'
+                  : /ffmpeg ENOENT|ffprobe ENOENT/.test(detail)
+                    ? '找不到视频工具，请检查 FFmpeg 安装。'
+                    : /replace an input/.test(detail)
+                      ? '请另选保存位置，以免覆盖原片。'
+                      : /provider|API|model|director|HTTP/i.test(detail)
+                        ? '选片服务暂时不可用，请检查设置或切换本地模式。'
+                        : '未能完成操作，请检查素材、可用空间和视频工具后重试。'
       reply = active.signal.aborted ? { type: 'cancelled' } : { type: 'error', message: messageText }
     } finally {
       active = undefined

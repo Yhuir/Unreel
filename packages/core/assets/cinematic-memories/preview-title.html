@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <!-- Only the fixed seek interface can run. The clip owns duration and fades. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-DDniQsbsLOAaJKYIhxBnE6iSV4v+scjxtMC3ctQvZZ0='">
+    <script>window.film = { frame() {} }</script>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <style>
+      :root {
+        --serif: Georgia, 'Times New Roman', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'NSimSun', 'SimSun', 'PingFang SC', 'Microsoft YaHei', serif;
+        --sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+      }
+      body {
+        position: fixed; inset: 0; margin: 0; padding: 9vh 8vw; display: grid;
+        color: #fffaf0; text-shadow: 0 .09em .36em #050a14be;
+      }
+      main {max-width: 84vw; min-width: 0; overflow-wrap: anywhere; text-wrap: balance}
+      h1 {font: normal 5vmin/1.32 var(--serif); margin: 0}
+      p {font: 500 2.1vmin/1.55 var(--sans); margin: 1.65vmin 0 0; letter-spacing: .15em}
+      body {place-items:center; background:linear-gradient(110deg,#080f1a55,#12131642)}
+      main {text-align:center}
+      h1 {font-size:8.6vmin; letter-spacing:.035em}
+      p {border-top:.12vmin solid #fff9; padding-top:1.65vmin; letter-spacing:.28em}
+      :empty:is(b,p) {display:none}
+    </style>
+  </head>
+  <body>
+    <main><h1>{{PRIMARY}}</h1><p>{{SECONDARY}}</p></main>
+  </body>
+</html>

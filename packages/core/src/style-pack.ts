@@ -1,13 +1,21 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { gradeIds, StylePackSchema } from './contracts.js'
+import { gradeIds, StylePackSchema, templateIds } from './contracts.js'
 
+export const skillIds = [
+  'editorial-director',
+  'pacing-and-rhythm',
+  'film-color-harmony',
+  'magazine-splits',
+  'typography-and-copy',
+  'soundscape-and-wind',
+] as const
 export const assetRoot = fileURLToPath(new URL('../assets/cinematic-memories/', import.meta.url))
 // Original recordings. Measured 90 BPM with a downbeat just before each bar boundary.
 export const cinematicMemories = StylePackSchema.parse({
   id: 'cinematic-memories',
   grades: gradeIds,
-  templates: ['minimal-opening', 'date-stamp', 'ending-card'],
+  templates: templateIds,
   tracks: ['shoreline', 'postcards'].map((id) => ({
     id,
     durationSec: 32,

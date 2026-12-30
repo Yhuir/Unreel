@@ -1,0 +1,1 @@
+Leave the opening and ending room. Use a chapter only when the scene turns. Write one short sentence per note, at most 36 characters, anchored to the relevant shot. Use prose-note for a pause and detail-callout for a small observation. Keep combined text time within 35% and never invent locations or dates.

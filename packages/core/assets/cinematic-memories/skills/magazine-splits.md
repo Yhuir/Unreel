@@ -1,0 +1,1 @@
+Pair related gestures or complementary directions. Reserve a triptych for three readable details. Use at most two split-2 and one split-3 in a film. Leave full frames between them. Keep text and dialogue off busy panels. Use different IDs with sufficient unused footage, one companion per extra panel.

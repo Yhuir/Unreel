@@ -1,0 +1,1 @@
+Establish a place, follow a gesture into detail, lift into the strongest action, breathe, end still. Preserve the order of days. Mark expressive moments hero. For a preview use distinct sources, vary scale and movement, and avoid cutting straight back to the same opening shot. The compiler extracts the highlights.

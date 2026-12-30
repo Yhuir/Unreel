@@ -1,0 +1,1 @@
+Choose south-sun for luminous daylight, warm-caramel for amber interiors, moody-film for soft low light, crisp-urban for clean lines and cool streets. Match exposure and neutral shadows before applying one palette. Bridge day and night with a twilight detail. Honor an explicit grade.

@@ -7,10 +7,13 @@ import {
   type CloudRequest,
   EditPlanSchema,
   type Director,
+  type EditorialOptions,
+  type EditShot,
   type EditPlan,
   type MediaAsset,
   type MediaCatalog,
 } from './contracts.js'
+import { editorialRules as rules, score, companionRanges } from './editorial-rules.js'
 import { cinematicMemories as pack } from './style-pack.js'
 
 type Upstream = Exclude<Director, 'local' | 'cloud'>
@@ -19,7 +22,7 @@ export interface CloudConnection {
   token: string
   idempotencyKey: string
 }
-export interface DirectOptions {
+export interface DirectOptions extends EditorialOptions {
   cloud?: CloudConnection
   onCredits?: (credits: number) => void
   director?: Director
@@ -43,7 +46,7 @@ export function selectDirector(env = process.env): Upstream {
 
 export function validatePlan(
   input: unknown,
-  catalog: { assets: Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'>[] },
+  catalog: { assets: Array<Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'> & { bestSec?: number }> },
 ) {
   const plan = EditPlanSchema.parse(input)
   if (!pack.tracks.some((track) => track.id === plan.musicTrackId)) throw new Error('Unknown music track')
@@ -51,6 +54,10 @@ export function validatePlan(
   for (const frame of plan.cover?.frames ?? []) {
     const clip = assets.get(frame.clipId)
     if (!clip || frame.atSec >= clip.durationSec) throw new Error('Invalid cover frame')
+  }
+  for (const layout of ['split-2', 'split-3'] as const) {
+    if (plan.shots.filter((s) => s.layout === layout).length > rules.splits[layout])
+      throw new Error('Too many ' + layout + ' shots')
   }
   const slots = new Set<string>()
   const used = new Map<string, [number, number][]>()
@@ -77,15 +84,10 @@ export function validatePlan(
   }
   if (catalog.assets.some((a) => a.mark === 'must_keep' && !used.has(a.id)))
     throw new Error('Missing must_keep clip')
+  companionRanges(plan, assets)
   return plan
 }
 
-const score = (a: MediaAsset) =>
-  a.sharpness * 0.26 +
-  a.exposure * 0.32 +
-  Math.min(0.45, a.motion) * 0.4 +
-  a.audioActivity * 0.1 +
-  (!a.steadyAmbience && a.voiceEnergySec.length ? 0.12 : 0)
 function similar(a: MediaAsset, b: MediaAsset) {
   const distance = (BigInt('0x' + a.fingerprint) ^ BigInt('0x' + b.fingerprint))
     .toString(2)
@@ -93,7 +95,7 @@ function similar(a: MediaAsset, b: MediaAsset) {
   return distance <= 5 && Math.abs(a.brightness - b.brightness) < 0.06 && Math.abs(a.motion - b.motion) < 0.12
 }
 
-function local(assets: MediaAsset[], duration: number, o: DirectOptions) {
+function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
   const selected = assets.filter((a) => a.mark === 'must_keep')
   const sorted = assets
     .filter(
@@ -105,7 +107,7 @@ function local(assets: MediaAsset[], duration: number, o: DirectOptions) {
         a.durationSec > 0.35,
     )
     .sort((a, b) => score(b) - score(a))
-  const limit = Math.max(2, Math.min(25, Math.round(duration / 3.4)))
+  const limit = Math.max(2, Math.round(duration / 3.4))
   for (const a of sorted) {
     if (selected.length >= limit) break
     if (!selected.some((b) => similar(a, b))) selected.push(a)
@@ -145,11 +147,18 @@ function local(assets: MediaAsset[], duration: number, o: DirectOptions) {
   const sum = weights.reduce((a, b) => a + b)
   const beat = pack.tracks[0]!.beatsSec[1]!
   let at = 0
-  const shots = selected.map((a, i) => {
+  const shots: EditShot[] = selected.map((a, i) => {
     const speed = a.fps >= 50 && a.motion > 0.23 && fps <= 30 ? 0.5 : 1
-    const ideal = Math.min(9, (duration * weights[i]!) / sum)
+    const ideal = Math.min(
+      rules.shotSeconds.max,
+      Math.max(rules.shotSeconds.min, (duration * weights[i]!) / sum),
+    )
     const max = a.durationSec / speed
-    const length = Math.min(max, Math.max(beat, Math.round((at + ideal) / beat) * beat - at))
+    const length = Math.min(
+      max,
+      rules.shotSeconds.max,
+      Math.max(rules.shotSeconds.min, Math.round((at + ideal) / beat) * beat - at),
+    )
     const source = Math.min(a.durationSec, length * speed)
     const inSec = Math.min(a.durationSec - source, Math.max(0, a.bestSec - source / 2))
     at += length
@@ -165,6 +174,54 @@ function local(assets: MediaAsset[], duration: number, o: DirectOptions) {
         .map((b) => b.id),
     }
   })
+  const mode = o.copyMode ?? 'minimal'
+  const last = shots.length - 1
+  const climax = Math.floor(shots.length * 0.64)
+  for (const [i, shot] of shots.entries()) {
+    shot.role =
+      i === 0
+        ? 'establish'
+        : i === last
+          ? 'ending'
+          : i === climax
+            ? 'hero'
+            : i === last - 1
+              ? 'breathe'
+              : i % 2
+                ? 'detail'
+                : 'transition'
+  }
+  if (mode !== 'minimal' && shots.length >= 4) {
+    shots[1]!.chapterTitle = { number: '01', primary: '初见' }
+    if (shots.length >= 10) shots[climax]!.chapterTitle = { number: '02', primary: '向远处去' }
+    if (mode === 'editorial') {
+      shots[last - 1]!.note = { text: '在这里，多停一会儿。', style: 'prose-note' }
+      if (shots.length >= 7) shots[3]!.note = { text: '路上拾起的一瞬', style: 'detail-callout' }
+    }
+  }
+  if (o.allowSplits && shots.length >= 5) {
+    const reserved = new Set<string>()
+    const placements: [number, number][] = [[2, 1]]
+    if (shots.length >= 7) placements.push([last - 2, 2])
+    if (shots.length >= 12) placements.push([last - 4, 1])
+    for (const [index, count] of placements) {
+      const shot = shots[index]!
+      if (shot.note || shot.chapterTitle) continue
+      const length = (shot.outSec - shot.inSec) / shot.speed
+      const companions = sorted
+        .filter((a) => {
+          if (reserved.has(a.id) || a.id === shot.clipId || a.durationSec < length) return false
+          const primary = shots.find((s) => s.clipId === a.id)
+          return !primary || Math.max(primary.inSec, a.durationSec - primary.outSec) >= length
+        })
+        .sort((a, b) => Number(selected.includes(a)) - Number(selected.includes(b)))
+        .slice(0, count)
+      if (companions.length !== count) continue
+      shot.companionClipIds = companions.map((a) => a.id)
+      shot.layout = count === 1 ? 'split-2' : 'split-3'
+      for (const a of companions) reserved.add(a.id)
+    }
+  }
   return {
     shots,
     aspectRatio: selected.filter((a) => a.height > a.width).length > selected.length / 2 ? '9:16' : '16:9',
@@ -397,16 +454,52 @@ async function online(assets: MediaAsset[], director: Upstream, duration: number
   candidates = shortlist(candidates)
   const prompt = planPrompt(describe(candidates), duration, o)
   const images = await thumbnails(candidates.slice(0, 24), o)
-  return validatePlan(await request(c, c.model, prompt, images, o), { assets: candidates })
+  const result = await request(c, c.model, prompt, images, o)
+  return validatePlan(applyDirectives(result, o), { assets: candidates })
 }
+function directives({ copyMode, previewHook, allowSplits }: EditorialOptions) {
+  return { copyMode, previewHook, allowSplits }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// Ignore disabled features before parsing. Leave every other property, including unknown
+// keys and malformed shots, for the strict plan and catalog checks.
+function applyDirectives(input: unknown, options: EditorialOptions) {
+  if (!isRecord(input) || !Array.isArray(input.shots)) return input
+  const mode = options.copyMode ?? input.copyMode
+  const shots = input.shots.map((raw: unknown) => {
+    if (!isRecord(raw)) return raw
+    const shot = { ...raw }
+    if (options.allowSplits === false) {
+      delete shot.layout
+      delete shot.companionClipIds
+    }
+    if (mode === 'minimal') delete shot.chapterTitle
+    if (mode === 'minimal' || mode === 'chapters') delete shot.note
+    return shot
+  })
+  return {
+    ...input,
+    shots,
+    ...(options.previewHook !== undefined && { previewHook: options.previewHook }),
+    ...(options.copyMode !== undefined && { copyMode: options.copyMode }),
+  }
+}
+
 function planPrompt(clips: unknown[], duration: number, o: DirectOptions) {
   return [
     pack.instruction,
     'Images correspond to the first 24 candidates. Any remaining locked clips are metadata only.',
+    'When allowSplits is false omit layout and companionClipIds. Omit note unless editorial, and omit chapterTitle in minimal mode. Respect previewHook even when false.',
     "Choose the user's requested format, track and grade where given. Keep cuts on musical beats, particularly through the climax.",
     'Return only JSON matching this schema. Use at least two shots. Images follow list order.',
     JSON.stringify(z.toJSONSchema(EditPlanSchema.omit({ cover: true }), { io: 'input' })),
     JSON.stringify({
+      editorialRules: rules,
+      ...directives(o),
       targetSeconds: duration,
       grades: pack.grades,
       tracks: pack.tracks,
@@ -427,9 +520,14 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
   return async function directCloudRequest(input: CloudRequest, signal: AbortSignal) {
     const { clips, thumbnails, durationSec, gradeId, musicTrackId, targetFps, aspectRatio, title } = input
     const format = { gradeId, musicTrackId, targetFps, aspectRatio }
-    const prompt = planPrompt(clips, durationSec, format)
+    const legacy =
+      input.copyMode === undefined && input.previewHook === undefined && input.allowSplits === undefined
+    const options: EditorialOptions = legacy
+      ? { copyMode: 'minimal', previewHook: false, allowSplits: false }
+      : directives(input)
+    const prompt = planPrompt(clips, durationSec, { ...format, ...options })
     const result = await request(c, c.model, prompt, thumbnails, { signal, managed: true })
-    const plan = validatePlan(result, { assets: clips })
+    const plan = validatePlan(applyDirectives(result, options), { assets: clips })
     const output = validatePlan(
       {
         ...plan,
@@ -439,6 +537,11 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
       { assets: clips },
     )
     if (JSON.stringify(output).includes(c.key)) throw new Error('Unsafe model output')
+    if (legacy) {
+      delete output.previewHook
+      delete output.copyMode
+      for (const shot of output.shots) delete shot.role
+    }
     return output
   }
 }
@@ -458,6 +561,7 @@ async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOption
   const candidates = shortlist(assets)
   const body = CloudRequestSchema.safeParse({
     idempotencyKey,
+    ...directives(o),
     tier: Object.entries(cloudTiers).find(([, v]) => v.durationSec === duration)?.[0],
     durationSec: duration,
     stylePackId: pack.id,
@@ -497,7 +601,12 @@ async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOption
       .safeParse(payload)
     throw new CloudError(response.status, refunded.success)
   }
-  const result = z.strictObject({ plan: EditPlanSchema, credits: z.int().nonnegative() }).safeParse(payload)
+  const result = z
+    .strictObject({
+      plan: z.preprocess((raw) => applyDirectives(raw, o), EditPlanSchema),
+      credits: z.int().nonnegative(),
+    })
+    .safeParse(payload)
   if (!result.success) throw new CloudError(0)
   const plan = validatePlan(result.data.plan, { assets: candidates })
   o.onCredits?.(result.data.credits)
@@ -514,7 +623,7 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
   if (!assets.length) throw new Error('No eligible clips')
   const plan =
     director === 'local'
-      ? local(assets, duration, o)
+      ? localPlan(assets, duration, o)
       : director === 'cloud'
         ? await cloudPlan(assets, duration, o)
         : await online(assets, director, duration, o)
@@ -522,6 +631,8 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
   return validatePlan(
     {
       ...plan,
+      ...(o.previewHook !== undefined && { previewHook: o.previewHook }),
+      ...(o.copyMode !== undefined && { copyMode: o.copyMode }),
       ...(o.gradeId && { gradeId: o.gradeId }),
       ...(o.aspectRatio && { aspectRatio: o.aspectRatio }),
       ...(o.targetFps && { targetFps: o.targetFps }),

@@ -178,7 +178,7 @@ export async function bindSource(root: string, name: string, path: string) {
 
 export function assertLook(check: { ok: boolean; lines: string[] }) {
   const blocking = check.lines.filter((line) =>
-    /^! .*?(text cut off|clips overlap|nothing is drawn|one flat color|every frame looks the same)/i.test(
+    /^! .*?(text cut off|repeated footage|clips overlap|nothing is drawn|one flat color|every frame looks the same)/i.test(
       line,
     ),
   )

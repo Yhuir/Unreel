@@ -75,7 +75,12 @@ async function triptych(
   filmRoot?: string,
 ) {
   const cuts = cutsFor(plan, catalog)
-  const timeline = cuts.map((c) => c.asset)
+  const timeline = [
+    ...cuts.map((c) => c.asset),
+    ...plan.shots.flatMap((s) =>
+      (s.companionClipIds ?? []).map((id) => catalog.assets.find((a) => a.id === id)!),
+    ),
+  ]
   const chain = await gradeChains(timeline, spec.gradeId ?? plan.gradeId)
   const rows = await Promise.all(
     spec.frames.map(async ({ clipId, atSec }) => {

@@ -21,7 +21,9 @@ vi.mock('@unreel/core', async (original) => ({
   renderCover: vi.fn(),
   renderAndVerify: vi.fn(),
   compileToOpenFilm: vi.fn(),
-  cutsFor: vi.fn(() => [{ start: 0 }, { start: 2 }]),
+  cutsFor: vi.fn(() =>
+    Object.assign([{ start: 6 }, { start: 8 }], { starts: [6, 8], previewDurationSec: 6 }),
+  ),
   runPipeline: vi.fn(),
   scanDirectory: vi.fn(),
 }))
@@ -61,7 +63,7 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
         env: {},
         options: { durationSec: 50, gradeId: 'south-sun', musicTrackId: 'postcards', titleCard: null },
       }),
-    ).toMatchObject({ type: 'film' })
+    ).toMatchObject({ type: 'film', film: { starts: [6, 8], previewDurationSec: 6 } })
     expect(vi.mocked(cutsFor).mock.lastCall?.[1]).toBe(updated)
     const spec = CoverSpecSchema.parse({
       frames: ['a', 'b', 'a'].map((clipId, i) => ({ clipId, atSec: i })),
@@ -89,6 +91,32 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
     expect(vi.mocked(compileToOpenFilm).mock.lastCall?.[0]).toBe(updated)
     const project = vi.mocked(runPipeline).mock.lastCall![1]!.project!
     expect(await loadState(project)).toMatchObject({ cover: spec, output: expect.stringMatching(/\.mp4$/) })
+    const build = await mkdtemp(join(cache, 'film-'))
+    vi.mocked(compileToOpenFilm).mockResolvedValueOnce({
+      root: build,
+      files: [],
+      width: 1920,
+      height: 1080,
+      frames: 120,
+      fps: 30,
+      starts: [0, 2],
+      previewDurationSec: 0,
+    })
+    const copy = {
+      kind: 'copy' as const,
+      title: null,
+      shots: [
+        { slotId: 'a', chapterTitle: { primary: '初见' } },
+        { slotId: 'b', note: { text: '傍晚' } },
+      ],
+    }
+    const before = vi.mocked(compileToOpenFilm).mock.calls.length
+    expect(await run({ type: 'edit', change: copy })).toMatchObject({
+      type: 'film',
+      film: { plan: { shots: copy.shots } },
+    })
+    expect(compileToOpenFilm).toHaveBeenCalledTimes(before + 1)
+    expect(renderAndVerify).toHaveBeenCalledTimes(1)
     expect(await run({ type: 'mark', id: 'b', mark: 'exclude' })).toEqual({ type: 'ok' })
     const saved = await loadState(project)
     expect(saved?.catalog.assets[1]?.mark).toBe('exclude')

@@ -1,0 +1,1 @@
+Let the next space arrive up to 20 ms before the picture. Keep only the main panel audible. Duck music for speech. At wind ratio 0.45 or above reduce ambience to 0.06. For overlapping speech high-pass at 120 Hz and enhance lightly at 0.4. Avoid broadband denoising on gusts.

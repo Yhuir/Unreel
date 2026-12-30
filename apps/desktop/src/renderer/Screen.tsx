@@ -14,8 +14,7 @@ import {
   Type,
 } from 'lucide-react'
 import type { Change, Film } from '../shared/contracts'
-import { CoverDialog, Modal } from './Dialogs'
-import { TitleFields, titleCard } from './Direct'
+import { CopyDialog, CoverDialog, Modal } from './Dialogs'
 import { connectPlayer, toggle } from './playback'
 import { grades, music, perform, send, update, useProject } from './store'
 
@@ -26,11 +25,8 @@ export function Screen({ film }: { film: Film }) {
   const seek = useRef<HTMLInputElement>(null)
   const time = useRef<HTMLSpanElement>(null)
   const strip = useRef<HTMLDivElement>(null)
-  const [panel, open] = useState<'cover' | 'title' | 'export' | 'shot' | 'alternatives'>()
+  const [panel, open] = useState<'cover' | 'copy' | 'export' | 'shot' | 'alternatives'>()
   const [index, select] = useState(0)
-  const [draft, write] = useState<NonNullable<typeof plan.title>>(
-    plan.title ?? { primaryText: '', templateId: 'minimal-opening' },
-  )
   const [withCover, setWithCover] = useState(false)
   const [paused, pause] = useState(true)
   const shot = plan.shots[index]!
@@ -57,16 +53,6 @@ export function Screen({ film }: { film: Film }) {
     <main className="page screen">
       <div className="tools">
         <h1>{plan.title?.primaryText || '我的影片'}</h1>
-        <button
-          className="quiet"
-          onClick={() => {
-            write(plan.title ?? { primaryText: '', templateId: 'minimal-opening' })
-            open('title')
-          }}
-        >
-          <Type />
-          改片名
-        </button>
         <label>
           <Palette />
           <select
@@ -95,6 +81,10 @@ export function Screen({ film }: { film: Film }) {
             ))}
           </select>
         </label>
+        <button className="quiet" onClick={() => open('copy')}>
+          <Type />
+          文案
+        </button>
         <button className="quiet" onClick={() => open('cover')}>
           <Images />
           3:4 封面
@@ -139,7 +129,11 @@ export function Screen({ film }: { film: Film }) {
         </button>
       </div>
       <h2 className="date">
-        分镜<span>{plan.shots.length} 个镜头</span>
+        分镜
+        <span>
+          {plan.shots.length} 个镜头
+          {film.previewDurationSec ? ' · 预告 ' + Number(film.previewDurationSec.toFixed(1)) + ' 秒' : ''}
+        </span>
       </h2>
       <div className="strip" ref={strip}>
         {plan.shots.map((s, i) => {
@@ -173,19 +167,7 @@ export function Screen({ film }: { film: Film }) {
           </button>
         </div>
       )}
-      {panel === 'title' && (
-        <Modal name="改片名" close={close}>
-          <TitleFields card={draft} onChange={write} />
-          <div className="actions">
-            <button className="quiet" onClick={close}>
-              取消
-            </button>
-            <button className="primary" onClick={() => edit({ kind: 'title', title: titleCard(draft) })}>
-              更新预览
-            </button>
-          </div>
-        </Modal>
-      )}
+      {panel === 'copy' && <CopyDialog film={film} close={close} apply={edit} />}
       {panel === 'cover' && <CoverDialog close={close} />}
       {panel === 'export' && (
         <Modal name="导出影片" close={close}>

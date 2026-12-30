@@ -2,11 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, cp, copyFile, access } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import sharp from 'sharp'
-import { assetRoot, cinematicMemories } from '@unreel/core'
+import { assetRoot, cinematicMemories, skillIds } from '@unreel/core'
+import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { path as ffmpeg } from '@seankit/ffmpeg'
 import { path as ffprobe } from '@seankit/ffprobe'
 
+process.chdir(dirname(fileURLToPath(import.meta.url)))
 const require = createRequire(import.meta.url)
 const run = (script, args = []) => execFileSync(process.execPath, [script, ...args], { encoding: 'utf8' })
 const support = 'dist/support'
@@ -51,3 +53,7 @@ for (const name of [
 }
 for (const grade of cinematicMemories.grades) await access(join(assetRoot, grade + '.cube'))
 for (const track of cinematicMemories.tracks) await access(join(assetRoot, track.id + '.wav'))
+
+await access(join(assetRoot, 'director-skill.md'))
+for (const template of cinematicMemories.templates) await access(join(assetRoot, template + '.html'))
+for (const skill of skillIds) await access(join(assetRoot, 'skills', skill + '.md'))

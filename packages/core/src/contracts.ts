@@ -11,6 +11,28 @@ export const GradeIdSchema = z.preprocess(
 )
 export type GradeId = z.infer<typeof GradeIdSchema>
 const template = z.enum(['minimal-opening', 'date-stamp', 'ending-card'])
+export const templateIds = [
+  ...template.options,
+  'preview-title',
+  'chapter-card',
+  'prose-note',
+  'detail-callout',
+] as const
+export const EditorialOptionsSchema = z.strictObject({
+  copyMode: z.enum(['minimal', 'chapters', 'editorial']).optional(),
+  previewHook: z.boolean().optional(),
+  allowSplits: z.boolean().optional(),
+})
+export type EditorialOptions = z.infer<typeof EditorialOptionsSchema>
+export const ChapterTitleSchema = z.strictObject({
+  primary: z.string().trim().min(1).max(28),
+  secondary: z.string().trim().max(36).optional(),
+  number: z.string().trim().max(12).optional(),
+})
+export const NoteSchema = z.strictObject({
+  text: z.string().trim().min(1).max(36),
+  style: z.enum(['prose-note', 'detail-callout']).optional(),
+})
 const aspect = z.enum(['16:9', '9:16'])
 const fps = z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)])
 export const TrackIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
@@ -20,7 +42,7 @@ const span = z.tuple([seconds, seconds])
 export const TitleCardSchema = z.strictObject({
   templateId: template,
   primaryText: z.string().trim().min(1).max(28),
-  secondaryText: z.string().max(36).optional(),
+  secondaryText: z.string().trim().max(36).optional(),
 })
 
 const byte = z.number().min(0).max(255)
@@ -86,7 +108,7 @@ export type MediaCatalog = z.infer<typeof MediaCatalogSchema>
 export const StylePackSchema = z.object({
   id: z.literal('cinematic-memories'),
   grades: z.array(GradeIdSchema),
-  templates: z.array(template),
+  templates: z.array(z.enum(templateIds)),
   tracks: z.array(
     z.object({
       id: TrackIdSchema,
@@ -102,15 +124,27 @@ export type StylePack = z.infer<typeof StylePackSchema>
 export const EditShotSchema = z
   .strictObject({
     slotId: id,
+    role: z.enum(['establish', 'hero', 'detail', 'transition', 'breathe', 'ending']).optional(),
+    layout: z.enum(['full', 'split-2', 'split-3']).optional(),
+    companionClipIds: z.array(id).max(2).optional(),
+    chapterTitle: ChapterTitleSchema.optional(),
+    note: NoteSchema.optional(),
     clipId: id,
     inSec: seconds,
     outSec: positive,
     speed: z.number().min(0.5).max(2).default(1),
     alternativeClipIds: z.array(id).max(4).default([]),
   })
+  .refine(
+    ({ layout, companionClipIds: ids = [], clipId }) =>
+      ids.length === (layout === 'split-3' ? 2 : layout === 'split-2' ? 1 : 0) &&
+      new Set([clipId, ...ids]).size === ids.length + 1,
+    'Invalid split companions',
+  )
   .refine((s) => s.outSec > s.inSec, 'Invalid source range')
 export type EditShot = z.infer<typeof EditShotSchema>
 export const EditPlanSchema = z.strictObject({
+  ...EditorialOptionsSchema.omit({ allowSplits: true }).shape,
   stylePackId: z.literal('cinematic-memories').default('cinematic-memories'),
   gradeId: GradeIdSchema.default('south-sun'),
   musicTrackId: TrackIdSchema,
@@ -201,6 +235,7 @@ const thumbnail = z.base64().refine((value) => {
 })
 export const CloudRequestSchema = z
   .strictObject({
+    ...EditorialOptionsSchema.shape,
     idempotencyKey: publicId,
     tier: z.enum(['short', 'standard', 'long']),
     stylePackId: z.literal('cinematic-memories'),

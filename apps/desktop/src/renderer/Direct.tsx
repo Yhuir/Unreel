@@ -71,6 +71,9 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
   const [gradeId, grade] = useState<Options['gradeId']>(film?.plan.gradeId ?? 'south-sun')
   const [musicTrackId, track] = useState<Options['musicTrackId']>(film?.plan.musicTrackId ?? 'shoreline')
   const [durationSec, duration] = useState<Options['durationSec']>(50)
+  const [copyMode, setMode] = useState(film?.plan.copyMode ?? 'editorial')
+  const [previewHook, setHook] = useState(film?.plan.previewHook ?? true)
+  const [allowSplits, setSplits] = useState(true)
   const [card, setCard] = useState<Card>(
     film?.plan.title ?? {
       primaryText: '',
@@ -134,6 +137,42 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
             ))}
           </div>
         </fieldset>
+        <div className="story-options">
+          <fieldset>
+            <legend>文案风格</legend>
+            <div className="segments">
+              {(
+                [
+                  ['minimal', '极简'],
+                  ['chapters', '章节'],
+                  ['editorial', '杂志叙事'],
+                ] as const
+              ).map(([id, label]) => (
+                <button key={id} aria-pressed={copyMode === id} onClick={() => setMode(id)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <label>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={previewHook}
+              onChange={(e) => setHook(e.target.checked)}
+            />
+            开场预告
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={allowSplits}
+              onChange={(e) => setSplits(e.target.checked)}
+            />
+            杂志拼图
+          </label>
+        </div>
         <TitleFields card={card} onChange={setCard} />
         <fieldset>
           <legend>配乐</legend>
@@ -157,7 +196,15 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
           onClick={() =>
             perform({
               type: 'generate',
-              options: { durationSec, gradeId, musicTrackId, titleCard: titleCard(card) },
+              options: {
+                copyMode,
+                previewHook,
+                allowSplits,
+                durationSec,
+                gradeId,
+                musicTrackId,
+                titleCard: titleCard(card),
+              },
             })
           }
         >

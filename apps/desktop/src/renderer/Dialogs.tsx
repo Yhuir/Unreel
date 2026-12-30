@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { CoverSpec } from '@unreel/core'
 import { Check, Download, LockKeyhole, X } from 'lucide-react'
-import type { Command, Preferences, Settings } from '../shared/contracts'
-import { perform, send, useProject } from './store'
+import type { Film, Change, Command, Preferences, Settings } from '../shared/contracts'
+import { TitleFields, titleCard } from './Direct'
+import { clock, perform, send, useProject } from './store'
 
 export function Modal({ name, close, children }: { name: string; close?: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -470,6 +471,142 @@ export function CoverDialog({ close }: { close: () => void }) {
           </fieldset>
         )}
       </div>
+    </Modal>
+  )
+}
+
+export function CopyDialog({
+  film,
+  close,
+  apply,
+}: {
+  film: Film
+  close: () => void
+  apply: (change: Change) => void
+}) {
+  const prefix = useId()
+  const { plan, starts } = film
+  const [missingTitle, setMissingTitle] = useState<number>()
+  const { library } = useProject()
+  const [title, write] = useState<NonNullable<typeof plan.title>>(
+    plan.title ?? { primaryText: '', templateId: 'minimal-opening' },
+  )
+  const posters = new Map(library.clips.map((clip) => [clip.id, clip.poster]))
+  return (
+    <Modal name="编辑文案" close={close}>
+      <form
+        className="copy-editor"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const data = new FormData(event.currentTarget)
+          const field = (key: string) => String(data.get(key) ?? '').trim()
+          const missing = plan.shots.findIndex(
+            (_, i) => !field('chapter' + i) && Boolean(field('number' + i) || field('secondary' + i)),
+          )
+          if (missing !== -1) {
+            setMissingTitle(missing)
+            const input = event.currentTarget.elements.namedItem('chapter' + missing)
+            if (input instanceof HTMLInputElement) input.focus()
+            return
+          }
+          apply({
+            kind: 'copy',
+            title: titleCard(title),
+            shots: plan.shots.map(({ slotId, note }, i) => {
+              const primary = field('chapter' + i)
+              const text = field('note' + i)
+              return {
+                slotId,
+                chapterTitle: primary
+                  ? {
+                      primary,
+                      secondary: field('secondary' + i) || undefined,
+                      number: field('number' + i) || undefined,
+                    }
+                  : undefined,
+                note: text ? { text, style: note?.style } : undefined,
+              }
+            }),
+          })
+        }}
+      >
+        <TitleFields card={title} onChange={write} />
+        <div className="copy-list">
+          {plan.shots.map(({ slotId, clipId, chapterTitle, note }, i) => (
+            <fieldset
+              key={slotId}
+              onInput={() => {
+                if (missingTitle === i) setMissingTitle(undefined)
+              }}
+            >
+              <legend className="sr-only">镜头 {i + 1}</legend>
+              <div className="copy-row">
+                <div>
+                  <img src={posters.get(clipId)} alt="" />
+                  <span>
+                    {String(i + 1).padStart(2, '0')} · {clock(starts[i]!)}
+                  </span>
+                </div>
+                <label htmlFor={prefix + 'number' + i}>
+                  章号
+                  <input
+                    id={prefix + 'number' + i}
+                    name={'number' + i}
+                    maxLength={12}
+                    defaultValue={chapterTitle?.number}
+                    placeholder="—"
+                  />
+                </label>
+                <label htmlFor={prefix + 'chapter' + i}>
+                  章节标题
+                  <input
+                    id={prefix + 'chapter' + i}
+                    name={'chapter' + i}
+                    aria-invalid={missingTitle === i}
+                    aria-describedby={missingTitle === i ? prefix + 'error' + i : undefined}
+                    maxLength={28}
+                    defaultValue={chapterTitle?.primary}
+                    placeholder="选填"
+                  />
+                </label>
+                <label htmlFor={prefix + 'secondary' + i}>
+                  章节副标题
+                  <input
+                    id={prefix + 'secondary' + i}
+                    name={'secondary' + i}
+                    maxLength={36}
+                    defaultValue={chapterTitle?.secondary}
+                    placeholder="选填"
+                  />
+                </label>
+                <label htmlFor={prefix + 'note' + i}>
+                  短句注记
+                  <input
+                    id={prefix + 'note' + i}
+                    name={'note' + i}
+                    maxLength={36}
+                    defaultValue={note?.text}
+                    placeholder="留下一句话"
+                  />
+                </label>
+              </div>
+              {missingTitle === i && (
+                <p id={prefix + 'error' + i} className="copy-error" role="alert">
+                  镜头 {i + 1} 已填写章号或章节副标题，请填写章节标题，或清空这两项。
+                </p>
+              )}
+            </fieldset>
+          ))}
+        </div>
+        <div className="actions">
+          <button type="button" className="quiet" onClick={close}>
+            取消
+          </button>
+          <button className="primary" type="submit">
+            应用文案
+          </button>
+        </div>
+      </form>
     </Modal>
   )
 }
