@@ -31,6 +31,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Expose bundled FFmpeg/FFprobe on PATH for Windows tests
+        shell: pwsh
+        run: |
+          node -e "import { dirname } from 'node:path'; import { path as ffmpeg } from './apps/desktop/node_modules/@seankit/ffmpeg/index.mjs'; import { path as ffprobe } from './apps/desktop/node_modules/@seankit/ffprobe/index.mjs'; console.log(dirname(ffmpeg)); console.log(dirname(ffprobe));" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Typecheck and desktop unit tests
         run: |
           pnpm typecheck
