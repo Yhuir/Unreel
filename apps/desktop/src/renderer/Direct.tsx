@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, Check, Clapperboard, Music2 } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Music2, Plus } from 'lucide-react'
 import type { Options } from '../shared/contracts'
-import { grades, music, perform, send, update, useProject } from './store'
+import { grades, perform, send, update, useProject } from './store'
 
 type Card = NonNullable<Options['titleCard']>
 export function TitleFields({ card, onChange }: { card: Card; onChange: (next: Card) => void }) {
@@ -69,7 +69,13 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
   }, [settingsOpen, task])
   const clips = library.clips.filter((c) => c.mark !== 'exclude')
   const [gradeId, grade] = useState<Options['gradeId']>(film?.plan.gradeId ?? 'south-sun')
-  const [musicTrackId, track] = useState<Options['musicTrackId']>(film?.plan.musicTrackId ?? 'shoreline')
+  const tracks = library.tracks ?? []
+  const [selected, track] = useState(film?.plan.musicTrackId)
+  const musicTrackId = selected ?? tracks.find((t) => t.gradeId === gradeId)?.id ?? tracks[0]?.id
+  async function importMusic() {
+    const reply = await perform({ type: 'importMusic' })
+    if (reply?.type === 'music') track(reply.track.id)
+  }
   const [durationSec, duration] = useState<Options['durationSec']>(50)
   const [copyMode, setMode] = useState(film?.plan.copyMode ?? 'editorial')
   const [previewHook, setHook] = useState(film?.plan.previewHook ?? true)
@@ -176,13 +182,29 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
         <TitleFields card={card} onChange={setCard} />
         <fieldset>
           <legend>配乐</legend>
-          <div className="flex gap-3">
-            {music.map(([id, label]) => (
-              <button key={id} className="track" aria-pressed={id === musicTrackId} onClick={() => track(id)}>
-                <Music2 />
-                {label}
+          <div className="music-grid">
+            {tracks.map(({ id, title, mood, bpm }) => (
+              <button
+                type="button"
+                key={id}
+                className="track"
+                title={title}
+                aria-pressed={id === musicTrackId}
+                onClick={() => track(id)}
+              >
+                {id === musicTrackId ? <Check /> : <Music2 />}
+                <span>
+                  {title}
+                  <small>
+                    {mood ?? '本地导入'} · {bpm} BPM
+                  </small>
+                </span>
               </button>
             ))}
+            <button type="button" className="track import-music" onClick={importMusic}>
+              <Plus />
+              导入本地音乐
+            </button>
           </div>
         </fieldset>
       </div>
@@ -193,7 +215,9 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
         </button>
         <button
           className="primary"
+          disabled={!musicTrackId}
           onClick={() =>
+            musicTrackId &&
             perform({
               type: 'generate',
               options: {

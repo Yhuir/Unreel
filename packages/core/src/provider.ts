@@ -1,3 +1,4 @@
+import { musicCatalog, musicMeta, musicManifest, type MusicCatalogProvider } from './music-catalog.js'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
@@ -6,6 +7,8 @@ import {
   cloudTiers,
   type CloudRequest,
   EditPlanSchema,
+  PlanFields,
+  type MusicMeta,
   type Director,
   type EditorialOptions,
   type EditShot,
@@ -13,7 +16,13 @@ import {
   type MediaAsset,
   type MediaCatalog,
 } from './contracts.js'
-import { editorialRules as rules, score, companionRanges } from './editorial-rules.js'
+import {
+  editorialRules as rules,
+  score,
+  companionRanges,
+  musicWindows,
+  shotFrames,
+} from './editorial-rules.js'
 import { cinematicMemories as pack } from './style-pack.js'
 
 type Upstream = Exclude<Director, 'local' | 'cloud'>
@@ -46,10 +55,16 @@ export function selectDirector(env = process.env): Upstream {
 
 export function validatePlan(
   input: unknown,
-  catalog: { assets: Array<Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'> & { bestSec?: number }> },
+  catalog: {
+    customTracks?: MediaCatalog['customTracks']
+    musicMeta?: MusicMeta
+    assets: Array<Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'> & { bestSec?: number }>
+  },
 ) {
   const plan = EditPlanSchema.parse(input)
-  if (!pack.tracks.some((track) => track.id === plan.musicTrackId)) throw new Error('Unknown music track')
+  const library = musicCatalog(catalog.customTracks)
+  for (const id of [plan.musicTrackId, ...(plan.musicCues ?? []).map((c) => c.trackId)])
+    if (!library.find(id) && id !== catalog.musicMeta?.id) throw new Error('Unknown music track')
   const assets = new Map(catalog.assets.filter((a) => a.mark !== 'exclude').map((a) => [a.id, a]))
   for (const frame of plan.cover?.frames ?? []) {
     const clip = assets.get(frame.clipId)
@@ -59,12 +74,15 @@ export function validatePlan(
     if (plan.shots.filter((s) => s.layout === layout).length > rules.splits[layout])
       throw new Error('Too many ' + layout + ' shots')
   }
+  let totalFrames = 0
   const slots = new Set<string>()
   const used = new Map<string, [number, number][]>()
   for (const shot of plan.shots) {
     const { slotId, clipId, inSec, outSec, speed, alternativeClipIds } = shot
     const clip = assets.get(clipId)
-    if (!clip || outSec > clip.durationSec || ((outSec - inSec) / speed) * plan.targetFps < 1 - 1e-6)
+    const frames = shotFrames(shot, plan.targetFps)
+    totalFrames += frames
+    if (!clip || outSec > clip.durationSec || frames < 1)
       throw new Error('Unknown, excluded or out-of-range clip')
     if (speed < 1 && clip.fps < 50) throw new Error('Slow motion requires 50 fps')
     if (slots.has(slotId)) throw new Error('Duplicate slot')
@@ -84,6 +102,11 @@ export function validatePlan(
   }
   if (catalog.assets.some((a) => a.mark === 'must_keep' && !used.has(a.id)))
     throw new Error('Missing must_keep clip')
+  if (
+    totalFrames < rules.minMusicSegmentSeconds * plan.targetFps ||
+    (plan.musicCues?.length && musicWindows(plan).cues.length !== plan.musicCues.length)
+  )
+    throw new Error('Music cues too close to the next chapter or end')
   companionRanges(plan, assets)
   return plan
 }
@@ -95,7 +118,7 @@ function similar(a: MediaAsset, b: MediaAsset) {
   return distance <= 5 && Math.abs(a.brightness - b.brightness) < 0.06 && Math.abs(a.motion - b.motion) < 0.12
 }
 
-function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
+function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, library: MusicCatalogProvider) {
   const selected = assets.filter((a) => a.mark === 'must_keep')
   const sorted = assets
     .filter(
@@ -145,7 +168,10 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
     i === selected.length - 1 ? 1.35 : i === 0 ? 1.12 : i / selected.length >= 0.5 ? 0.8 : 1,
   )
   const sum = weights.reduce((a, b) => a + b)
-  const beat = pack.tracks[0]!.beatsSec[1]!
+  const grade = o.gradeId ?? 'south-sun'
+  const track = o.musicTrackId ? library.find(o.musicTrackId)! : library.recommend(grade)
+  const beat = 60 / track.bpm
+  const phase = track.beatsSec[0]!
   let at = 0
   const shots: EditShot[] = selected.map((a, i) => {
     const speed = a.fps >= 50 && a.motion > 0.23 && fps <= 30 ? 0.5 : 1
@@ -154,10 +180,11 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
       Math.max(rules.shotSeconds.min, (duration * weights[i]!) / sum),
     )
     const max = a.durationSec / speed
+    const nearest = phase + Math.round((at + ideal - phase) / beat) * beat - at
     const length = Math.min(
       max,
       rules.shotSeconds.max,
-      Math.max(rules.shotSeconds.min, Math.round((at + ideal) / beat) * beat - at),
+      nearest < rules.shotSeconds.min ? nearest + beat : nearest,
     )
     const source = Math.min(a.durationSec, length * speed)
     const inSec = Math.min(a.durationSec - source, Math.max(0, a.bestSec - source / 2))
@@ -191,9 +218,21 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
                 ? 'detail'
                 : 'transition'
   }
+  // Prefer clean location audio near the dramatic turn, leaving the last shots for the ending.
+  const transition =
+    [climax, climax - 1, climax + 1].find((i) => {
+      const a = selected[i]
+      return (
+        i >= 4 &&
+        i < last - 1 &&
+        a?.hasAudio &&
+        (a.windRatio ?? 0) < rules.windThreshold &&
+        a.audioActivity > 0
+      )
+    }) ?? climax
   if (mode !== 'minimal' && shots.length >= 4) {
     shots[1]!.chapterTitle = { number: '01', primary: '初见' }
-    if (shots.length >= 10) shots[climax]!.chapterTitle = { number: '02', primary: '向远处去' }
+    if (shots.length >= 8) shots[transition]!.chapterTitle = { number: '02', primary: '向远处去' }
     if (mode === 'editorial') {
       shots[last - 1]!.note = { text: '在这里，多停一会儿。', style: 'prose-note' }
       if (shots.length >= 7) shots[3]!.note = { text: '路上拾起的一瞬', style: 'detail-callout' }
@@ -222,11 +261,24 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
       for (const a of companions) reserved.add(a.id)
     }
   }
+  const chapter = shots[transition]!
+  const switchMusic =
+    chapter.chapterTitle &&
+    !('size' in track) &&
+    shots.slice(transition).reduce((sum, s) => sum + (s.outSec - s.inSec) / s.speed, 0) >= 5
+  const musicCues = switchMusic
+    ? musicWindows({
+        shots,
+        targetFps: fps,
+        musicCues: [{ slotId: chapter.slotId, trackId: library.recommend(grade, track.id).id }],
+      }).cues
+    : []
   return {
     shots,
+    ...(musicCues.length && { musicCues }),
     aspectRatio: selected.filter((a) => a.height > a.width).length > selected.length / 2 ? '9:16' : '16:9',
     targetFps: fps,
-    musicTrackId: 'postcards',
+    musicTrackId: track.id,
     title: {
       templateId: 'date-stamp',
       primaryText: selected[0]!.capturedAt.slice(0, 10).replaceAll('-', ' · '),
@@ -433,7 +485,13 @@ function shortlist(assets: MediaAsset[]) {
   return assets.filter((a) => chosen.has(a))
 }
 
-async function online(assets: MediaAsset[], director: Upstream, duration: number, o: DirectOptions) {
+async function online(
+  assets: MediaAsset[],
+  director: Upstream,
+  duration: number,
+  o: DirectOptions,
+  meta?: MusicMeta,
+) {
   const c = connection(director, o.env ?? process.env)
   let candidates = assets
   if (c.first || assets.length > 24) {
@@ -452,10 +510,10 @@ async function online(assets: MediaAsset[], director: Upstream, duration: number
     }
   }
   candidates = shortlist(candidates)
-  const prompt = planPrompt(describe(candidates), duration, o)
+  const prompt = planPrompt(describe(candidates), duration, o, meta)
   const images = await thumbnails(candidates.slice(0, 24), o)
   const result = await request(c, c.model, prompt, images, o)
-  return validatePlan(applyDirectives(result, o), { assets: candidates })
+  return validatePlan(applyDirectives(result, o), { assets: candidates, musicMeta: meta })
 }
 function directives({ copyMode, previewHook, allowSplits }: EditorialOptions) {
   return { copyMode, previewHook, allowSplits }
@@ -489,20 +547,30 @@ function applyDirectives(input: unknown, options: EditorialOptions) {
   }
 }
 
-function planPrompt(clips: unknown[], duration: number, o: DirectOptions) {
+function planPrompt(clips: unknown[], duration: number, o: DirectOptions, meta?: MusicMeta) {
   return [
     pack.instruction,
     'Images correspond to the first 24 candidates. Any remaining locked clips are metadata only.',
     'When allowSplits is false omit layout and companionClipIds. Omit note unless editorial, and omit chapterTitle in minimal mode. Respect previewHook even when false.',
     "Choose the user's requested format, track and grade where given. Keep cuts on musical beats, particularly through the climax.",
     'Return only JSON matching this schema. Use at least two shots. Images follow list order.',
-    JSON.stringify(z.toJSONSchema(EditPlanSchema.omit({ cover: true }), { io: 'input' })),
+    JSON.stringify(z.toJSONSchema(PlanFields.omit({ cover: true }), { io: 'input' })),
     JSON.stringify({
       editorialRules: rules,
       ...directives(o),
       targetSeconds: duration,
       grades: pack.grades,
-      tracks: pack.tracks,
+      tracks: musicManifest.map(({ id, title, gradeId, bpm, durationSec, sections, mood, beatsSec }) => ({
+        id,
+        title,
+        gradeId,
+        bpm,
+        durationSec,
+        sections,
+        mood,
+        beatsSec: beatsSec.slice(0, 8),
+      })),
+      musicMeta: meta,
       aspectRatio: o.aspectRatio,
       targetFps: o.targetFps,
       gradeId: o.gradeId,
@@ -525,16 +593,19 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
     const options: EditorialOptions = legacy
       ? { copyMode: 'minimal', previewHook: false, allowSplits: false }
       : directives(input)
-    const prompt = planPrompt(clips, durationSec, { ...format, ...options })
+    const prompt = planPrompt(clips, durationSec, { ...format, ...options }, input.musicMeta)
     const result = await request(c, c.model, prompt, thumbnails, { signal, managed: true })
-    const plan = validatePlan(applyDirectives(result, options), { assets: clips })
+    const catalog = { assets: clips, musicMeta: input.musicMeta }
+    const clean = applyDirectives(result, options)
+    if (!input.musicMeta && isRecord(clean)) delete clean.musicCues
+    const plan = validatePlan(clean, catalog)
     const output = validatePlan(
       {
         ...plan,
         ...format,
         title: title ? { templateId: 'minimal-opening', primaryText: title } : undefined,
       },
-      { assets: clips },
+      catalog,
     )
     if (JSON.stringify(output).includes(c.key)) throw new Error('Unsafe model output')
     if (legacy) {
@@ -554,7 +625,7 @@ export class CloudError extends Error {
     super('Cloud director HTTP ' + status)
   }
 }
-async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
+async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOptions, meta: MusicMeta) {
   if (!o.cloud?.token) throw new CloudError(401)
   const { url, token, idempotencyKey } = o.cloud
   const endpoint = apiBase(url) + '/v1/ai/direct'
@@ -566,7 +637,8 @@ async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOption
     durationSec: duration,
     stylePackId: pack.id,
     gradeId: o.gradeId ?? 'south-sun',
-    musicTrackId: o.musicTrackId ?? 'postcards',
+    musicTrackId: meta.id,
+    musicMeta: meta,
     aspectRatio:
       o.aspectRatio ??
       (candidates.filter((a) => a.height > a.width).length > candidates.length / 2 ? '9:16' : '16:9'),
@@ -608,7 +680,7 @@ async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOption
     })
     .safeParse(payload)
   if (!result.success) throw new CloudError(0)
-  const plan = validatePlan(result.data.plan, { assets: candidates })
+  const plan = validatePlan(result.data.plan, { assets: candidates, musicMeta: meta })
   o.onCredits?.(result.data.credits)
   return plan
 }
@@ -621,12 +693,15 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
     .parse(o.durationSec ?? 50)
   const assets = catalog.assets.filter((a) => a.mark !== 'exclude')
   if (!assets.length) throw new Error('No eligible clips')
+  const library = musicCatalog(catalog.customTracks)
+  const track = o.musicTrackId ? library.find(o.musicTrackId) : library.recommend(o.gradeId ?? 'south-sun')
+  if (!track) throw new Error('Unknown music track')
   const plan =
     director === 'local'
-      ? localPlan(assets, duration, o)
+      ? localPlan(assets, duration, o, library)
       : director === 'cloud'
-        ? await cloudPlan(assets, duration, o)
-        : await online(assets, director, duration, o)
+        ? await cloudPlan(assets, duration, o, musicMeta(track))
+        : await online(assets, director, duration, o, musicMeta(track))
   o.signal?.throwIfAborted()
   return validatePlan(
     {

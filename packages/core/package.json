@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc --project tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --testTimeout=180000",
+    "test": "vitest run --maxWorkers=2 --testTimeout=180000",
     "install:browser": "playwright-core install chromium-headless-shell"
   },
   "dependencies": {

@@ -16,7 +16,7 @@ import {
 import type { Change, Film } from '../shared/contracts'
 import { CopyDialog, CoverDialog, Modal } from './Dialogs'
 import { connectPlayer, toggle } from './playback'
-import { grades, music, perform, send, update, useProject } from './store'
+import { grades, perform, send, update, useProject } from './store'
 
 export function Screen({ film }: { film: Film }) {
   const { library, exported, task } = useProject()
@@ -74,9 +74,9 @@ export function Screen({ film }: { film: Film }) {
             value={plan.musicTrackId}
             onChange={(e) => edit({ kind: 'music', music: e.target.value as typeof plan.musicTrackId })}
           >
-            {music.map(([id, name]) => (
+            {(library.tracks ?? []).map(({ id, title }) => (
               <option key={id} value={id}>
-                {name}
+                {title}
               </option>
             ))}
           </select>

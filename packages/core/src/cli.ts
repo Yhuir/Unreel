@@ -18,6 +18,7 @@ async function main() {
       duration: { type: 'string' },
       grade: { type: 'string' },
       music: { type: 'string' },
+      'music-file': { type: 'string' },
       resolution: { type: 'string' },
       cover: { type: 'string' },
       layout: { type: 'string' },
@@ -47,7 +48,7 @@ async function main() {
   }
   if (values.help || positionals[0] !== 'render' || positionals.length !== 2 || !values.out) {
     console.log(
-      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music shoreline|postcards] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--software]',
+      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music ID | --music-file PATH] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--software]',
     )
     console.log(
       'unreel cover <project> --cover FILE.jpg [--title NAME] [--subtitle TEXT] [--eyebrow TEXT] [--layout editorial-center|handwritten-asym]',
@@ -74,6 +75,7 @@ async function main() {
     title: values.title,
     durationSec: z.coerce.number().positive().optional().parse(values.duration),
     gradeId: values.grade === undefined ? undefined : EditPlanSchema.shape.gradeId.parse(values.grade),
+    musicFile: values['music-file'],
     musicTrackId: EditPlanSchema.shape.musicTrackId.optional().parse(values.music),
     signal: abort.signal,
     onProgress(step, fraction) {

@@ -63,7 +63,7 @@ it('falls back to native virtual media after EXDEV and EPERM, renders and proxie
   const quality = await renderAndVerify(film, { out: join(root, 'virtual.mp4') })
   expect(quality).toMatchObject({ width: 1080, height: 1920, frames: 96, blackFrames: 0 })
 })
-it('renders a long portrait date stamp with a beat-aligned music repeat', async () => {
+it('renders a long portrait date stamp with one uninterrupted full-length track', async () => {
   const long = join(root, 'long')
   await mkdir(long)
   for (const [i, source] of ['testsrc2', 'smptebars'].entries()) {
@@ -87,8 +87,12 @@ it('renders a long portrait date stamp with a beat-aligned music repeat', async 
   plan.title = { templateId: 'date-stamp', primaryText: '一路风景'.repeat(7) }
   const film = await compileToOpenFilm(catalog, plan, { project: join(root, 'long-project') })
   const html = await readFile(join(film.root, 'film.html'), 'utf8')
-  expect(html).toContain('id="music-1" data-sound-role="music" at="26.666666667"')
-  expect(html).toContain('#t=5.333333333,12.333333333')
+  expect(html.match(/data-sound-role="music"/g)).toHaveLength(1)
+  expect(html).toContain(
+    'id="music-0" data-sound-role="music" at="0" src="assets/score-postcards.m4a#t=0,' +
+      Number((film.frames / film.fps).toFixed(9)) +
+      '"',
+  )
   const quality = await renderAndVerify(film, { out: join(root, 'long.mp4') })
   expect(quality).toMatchObject({ width: 1080, height: 1920, blackFrames: 0 })
   expect(quality.audioSec).toBeGreaterThan(33)

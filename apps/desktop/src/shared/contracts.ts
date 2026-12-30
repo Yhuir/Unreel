@@ -90,6 +90,7 @@ export type Save = z.infer<typeof save>
 const mark = z.enum(['auto', 'must_keep', 'exclude'])
 export const command = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('pick') }),
+  z.strictObject({ type: z.literal('importMusic') }),
   z.strictObject({ type: z.literal('drop'), paths: z.array(z.string().min(1).max(32768)).min(1).max(5000) }),
   z.strictObject({ type: z.literal('mark'), id, mark }),
   z.strictObject({ type: z.literal('generate'), options }),
@@ -121,7 +122,9 @@ export type Clip = {
   poster: string
 }
 export type Film = { plan: EditPlan; starts: number[]; previewDurationSec?: number; url: string }
+export type MusicOption = { id: string; title: string; bpm: number; mood?: string; gradeId?: GradeId }
 export type Library = {
+  tracks?: MusicOption[]
   looks?: Partial<Record<GradeId, string>>
   clips: Clip[]
   skipped: number
@@ -139,6 +142,7 @@ export type Update =
   | { type: 'thumbnail'; clip: Clip; done: number; total: number }
 export type Reply =
   | { type: 'library'; library: Library }
+  | { type: 'music'; track: MusicOption }
   | { type: 'film'; film: Film }
   | { type: 'cover'; spec: CoverSpec; url: string }
   | { type: 'settings'; settings: Settings }
@@ -152,6 +156,7 @@ export type Bridge = {
 }
 export type Job =
   | Extract<Command, { type: 'mark' | 'edit' | 'clear' | 'size' | 'coverPreview' }>
+  | { type: 'importMusic'; file: string }
   | { type: 'scan'; sources: string[] }
   | {
       type: 'generate'

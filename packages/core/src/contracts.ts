@@ -96,10 +96,62 @@ export const MediaAssetSchema = z.object({
   voiceEnergySec: z.array(span),
 })
 export type MediaAsset = z.infer<typeof MediaAssetSchema>
+const sections = z.strictObject({ intro: seconds, build: seconds, climax: seconds, outro: seconds })
+const musicShape = {
+  id: TrackIdSchema,
+  bpm: z.number().min(60).max(160),
+  durationSec: z.number().min(5).max(1800),
+  sections,
+}
+function orderedSections({
+  sections: s,
+  durationSec,
+}: {
+  sections: z.infer<typeof sections>
+  durationSec: number
+}) {
+  return s.intro < s.build && s.build < s.climax && s.climax < s.outro && s.outro < durationSec
+}
+const publicText = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[^/\\:\x00-\x1f]+$/)
+export const MusicMetaSchema = z
+  .strictObject({
+    ...musicShape,
+    title: publicText.optional(),
+    mood: publicText.optional(),
+  })
+  .refine(orderedSections, 'Invalid music sections')
+export type MusicMeta = z.infer<typeof MusicMetaSchema>
+export const TrackSchema = z
+  .object({
+    ...musicShape,
+    title: id,
+    beatsSec: z.array(seconds).min(2).max(4801),
+  })
+  .refine(orderedSections, 'Invalid music sections')
+  .refine(
+    ({ beatsSec, durationSec }) => beatsSec.every((b, i) => b < durationSec && (!i || b > beatsSec[i - 1]!)),
+    'Invalid beat grid',
+  )
+export const CustomTrackSchema = TrackSchema.safeExtend({
+  id: TrackIdSchema.regex(/^local-/),
+  path: z.string().regex(/\.(mp3|wav|m4a)$/i),
+  size: int,
+  mtimeMs: z.number(),
+})
+export type CustomTrack = z.infer<typeof CustomTrackSchema>
 export const MediaCatalogSchema = z
   .object({
     directory: z.string(),
     assets: z.array(MediaAssetSchema),
+    customTracks: z
+      .array(CustomTrackSchema)
+      .refine((ts) => new Set(ts.map((t) => t.id)).size === ts.length)
+      .optional(),
     skipped: z.array(z.object({ path: z.string(), reason: z.string() })).optional(),
   })
   .refine((c) => new Set(c.assets.map((a) => a.id)).size === c.assets.length, 'Duplicate clip IDs')
@@ -109,14 +161,7 @@ export const StylePackSchema = z.object({
   id: z.literal('cinematic-memories'),
   grades: z.array(GradeIdSchema),
   templates: z.array(z.enum(templateIds)),
-  tracks: z.array(
-    z.object({
-      id: TrackIdSchema,
-      durationSec: positive,
-      beatsSec: z.array(seconds).min(2),
-      sections: z.object({ intro: seconds, build: seconds, climax: seconds, outro: seconds }),
-    }),
-  ),
+  tracks: z.array(TrackSchema),
   instruction: z.string().min(1),
 })
 export type StylePack = z.infer<typeof StylePackSchema>
@@ -143,17 +188,27 @@ export const EditShotSchema = z
   )
   .refine((s) => s.outSec > s.inSec, 'Invalid source range')
 export type EditShot = z.infer<typeof EditShotSchema>
-export const EditPlanSchema = z.strictObject({
+export const PlanFields = z.strictObject({
   ...EditorialOptionsSchema.omit({ allowSplits: true }).shape,
   stylePackId: z.literal('cinematic-memories').default('cinematic-memories'),
   gradeId: GradeIdSchema.default('south-sun'),
   musicTrackId: TrackIdSchema,
+  musicCues: z
+    .array(z.strictObject({ slotId: id, trackId: TrackIdSchema }))
+    .max(2)
+    .optional(),
   aspectRatio: aspect,
   targetFps: fps,
   shots: z.array(EditShotSchema).min(2),
   title: TitleCardSchema.optional(),
   cover: CoverSpecSchema.optional(),
 })
+export const EditPlanSchema = PlanFields.refine(
+  ({ musicCues = [], shots }) =>
+    new Set(musicCues.map((c) => c.slotId)).size === musicCues.length &&
+    musicCues.every((c) => shots.findIndex((s) => s.slotId === c.slotId) > 0),
+  'Invalid music cue anchor',
+)
 export type EditPlan = z.infer<typeof EditPlanSchema>
 
 export const RenderOptionsSchema = z.object({
@@ -241,6 +296,7 @@ export const CloudRequestSchema = z
     stylePackId: z.literal('cinematic-memories'),
     gradeId: GradeIdSchema,
     musicTrackId: TrackIdSchema,
+    musicMeta: MusicMetaSchema.optional(),
     aspectRatio: aspect,
     targetFps: fps,
     durationSec: positive,
@@ -256,6 +312,7 @@ export const CloudRequestSchema = z
   })
   .refine(
     (v) =>
+      (!v.musicMeta || v.musicMeta.id === v.musicTrackId) &&
       cloudTiers[v.tier].durationSec === v.durationSec &&
       v.thumbnails.length === Math.min(v.clips.length, 24) &&
       new Set(v.clips.map((clip) => clip.id)).size === v.clips.length,

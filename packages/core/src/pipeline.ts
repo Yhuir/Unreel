@@ -1,3 +1,4 @@
+import { analyzeMusic, withMusic } from './music-analysis.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path'
@@ -131,6 +132,7 @@ type Step = 'scan' | 'direct' | 'compile' | 'renderAndVerify'
 export type PipelineOptions = DirectOptions &
   RenderOptions &
   Pick<ScanOptions, 'concurrency' | 'marks' | 'onAsset' | 'sources'> & {
+    musicFile?: string
     project?: string
     onProgress?: (step: Step, fraction: number) => void
   }
@@ -158,6 +160,8 @@ async function completedFilms(project: string) {
 }
 
 export async function runPipeline(directory: string, options: PipelineOptions) {
+  if (options.musicFile !== undefined && options.musicTrackId !== undefined)
+    throw new Error('Choose either --music or --music-file')
   const settings = RenderOptionsSchema.parse(options)
   const director = options.director ?? selectDirector(options.env)
   const project = resolve(options.project ?? settings.out.slice(0, -4) + '.unreel')
@@ -177,7 +181,7 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
     )
       throw new Error('Refusing to replace an input video')
   }
-  const catalog = await scanDirectory(directory, {
+  let catalog = await scanDirectory(directory, {
     ...options,
     project,
     ignore: [settings.out],
@@ -188,7 +192,13 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
   })
   progress('scan', 1)
   progress('direct')
-  const plan = await directEditPlan(catalog, { ...options, director })
+  let musicTrackId = options.musicTrackId
+  if (options.musicFile !== undefined) {
+    const track = await analyzeMusic(options.musicFile, signal)
+    catalog = withMusic(catalog, track)
+    musicTrackId = track.id
+  }
+  const plan = await directEditPlan(catalog, { ...options, musicTrackId, director })
   progress('compile')
   const stale = await completedFilms(project)
   const film = await compileToOpenFilm(catalog, plan, { project, resolution: settings.resolution, signal })

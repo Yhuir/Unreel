@@ -306,6 +306,25 @@ const steps = [
 export function ProgressPanel() {
   const { task, progress } = useProject()
   const [cancelling, cancel] = useState(false)
+  if (task === 'importMusic')
+    return (
+      <Modal name="正在分析配乐">
+        <p role="status">正在本地识别节拍和乐段…</p>
+        <div className="actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={cancelling}
+            onClick={() => {
+              cancel(true)
+              void send({ type: 'cancel' })
+            }}
+          >
+            取消
+          </button>
+        </div>
+      </Modal>
+    )
   const sequence = task === 'generate' ? steps : steps.slice(2)
   const index = Math.max(
     0,

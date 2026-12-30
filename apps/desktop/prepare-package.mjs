@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, cp, copyFile, access } from 'node:fs/promises'
+import { mkdir, cp, copyFile, access, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import sharp from 'sharp'
 import { assetRoot, cinematicMemories, skillIds } from '@unreel/core'
@@ -52,7 +52,14 @@ for (const name of [
   await copyFile(join('node_modules', name, 'LICENSE'), join(licenses, name.replace('/', '-') + '-LICENSE'))
 }
 for (const grade of cinematicMemories.grades) await access(join(assetRoot, grade + '.cube'))
-for (const track of cinematicMemories.tracks) await access(join(assetRoot, track.id + '.wav'))
+for (const file of [
+  'music-manifest.json',
+  'MUSIC_LICENSES.md',
+  ...cinematicMemories.tracks.map((t) => join('music', t.id + '.m4a')),
+]) {
+  const info = await stat(join(assetRoot, file))
+  if (!info.isFile() || !info.size) throw new Error('Missing or empty music asset: ' + file)
+}
 
 await access(join(assetRoot, 'director-skill.md'))
 for (const template of cinematicMemories.templates) await access(join(assetRoot, template + '.html'))

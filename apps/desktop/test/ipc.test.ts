@@ -16,7 +16,7 @@ const electron = vi.hoisted(() => ({
   safeStorage: { isAsyncEncryptionAvailable: async () => true },
   utilityProcess: { fork: vi.fn() },
   shell: {},
-  dialog: {},
+  dialog: { showOpenDialog: vi.fn() },
 }))
 vi.mock('electron', () => electron)
 function setup() {
@@ -137,4 +137,23 @@ it('replaces and releases only the cover capability and refuses renderer-provide
   } finally {
     await rm(project, { recursive: true, force: true })
   }
+})
+
+it('accepts only a native picker result for local music and keeps cancellation inert', async () => {
+  const { call, worker, finish } = setup()
+  expect(await call({ type: 'importMusic', file: '/fake.wav' })).toMatchObject({ type: 'error' })
+  expect(electron.dialog.showOpenDialog).not.toHaveBeenCalled()
+  electron.dialog.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+  expect(await call({ type: 'importMusic' })).toEqual({ type: 'cancelled' })
+  expect(worker.postMessage).not.toHaveBeenCalled()
+  electron.dialog.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/picked.mp3'] })
+  const result = call({ type: 'importMusic' })
+  await vi.waitFor(() =>
+    expect(worker.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ job: { type: 'importMusic', file: '/picked.mp3' } }),
+    ),
+  )
+  const reply = { type: 'music', track: { id: 'local-file', title: 'picked', bpm: 92 } } as const
+  finish(reply)
+  expect(await result).toEqual(reply)
 })

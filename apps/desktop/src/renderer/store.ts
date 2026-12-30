@@ -6,7 +6,7 @@ declare global {
   }
 }
 type Request = Parameters<Bridge['send']>[0]
-type Task = 'pick' | 'generate' | 'edit' | 'export'
+type Task = 'importMusic' | 'pick' | 'generate' | 'edit' | 'export'
 type State = {
   page: 1 | 2 | 3
   credits?: number
@@ -60,6 +60,7 @@ export async function perform(request: Request, files?: File[]) {
   const { task, page } = useProject.getState()
   if (task) return
   const busy =
+    request.type === 'importMusic' ||
     request.type === 'generate' ||
     request.type === 'pick' ||
     request.type === 'export' ||
@@ -79,6 +80,13 @@ export async function perform(request: Request, files?: File[]) {
     if (session !== generation) return
     if (reply.type === 'library')
       update({ library: reply.library, page: 1, film: undefined, exported: false })
+    if (reply.type === 'music')
+      update((s) => ({
+        library: {
+          ...s.library,
+          tracks: [...(s.library.tracks ?? []).filter((t) => t.id !== reply.track.id), reply.track],
+        },
+      }))
     if (reply.type === 'film') update({ film: reply.film, page: 3, exported: false })
     if (reply.type === 'error') update({ error: reply.message })
     if (reply.type === 'ok') {
@@ -96,6 +104,7 @@ export async function perform(request: Request, files?: File[]) {
         })
     }
     update({ task: undefined, progress: undefined, pending: [] })
+    return reply
   })
 }
 export function clock(seconds: number) {
@@ -106,8 +115,4 @@ export const grades = [
   ['warm-caramel', 'Warm Caramel', '暖焦糖'],
   ['moody-film', 'Moody Film', '暗调胶片'],
   ['crisp-urban', 'Crisp Urban', '清爽纪实'],
-] as const
-export const music = [
-  ['shoreline', 'Shoreline'],
-  ['postcards', 'Postcards'],
 ] as const

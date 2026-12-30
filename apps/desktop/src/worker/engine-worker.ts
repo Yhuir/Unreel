@@ -4,6 +4,9 @@ import { lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promi
 import sharp from 'sharp'
 import { writePoster } from './poster'
 import {
+  analyzeMusic,
+  withMusic,
+  musicCatalog,
   gradePreview,
   gradeIds,
   renderCover,
@@ -143,6 +146,12 @@ const listen = controller(async (job, cache, signal) => {
     return {
       type: 'library',
       library: {
+        tracks: musicCatalog(catalog.customTracks).tracks.map((t) => ({
+          id: t.id,
+          title: t.title,
+          bpm: t.bpm,
+          ...('gradeId' in t && { gradeId: t.gradeId, mood: t.mood }),
+        })),
         looks,
         clips: catalog.assets.map((a) => posters.get(a.id)!),
         skipped: catalog.skipped?.length ?? 0,
@@ -152,6 +161,15 @@ const listen = controller(async (job, cache, signal) => {
   }
   if (!current) throw new Error('No project')
   const { project, root, sources, catalog, plan } = current
+  if (job.type === 'importMusic') {
+    const track = await analyzeMusic(job.file, signal)
+    const updated = withMusic(catalog, track)
+    const saved = await loadState(project)
+    signal.throwIfAborted()
+    await saveState(project, { ...saved, version: 1, catalog: updated })
+    current.catalog = updated
+    return { type: 'music', track: { id: track.id, title: track.title, bpm: track.bpm } }
+  }
   if (job.type === 'mark') {
     if (!catalog.assets.some((a) => a.id === job.id)) throw new Error('Unknown asset')
     const updated = {

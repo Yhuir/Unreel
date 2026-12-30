@@ -63,3 +63,13 @@ it('drops stale responses and queued actions when the engine exits', async () =>
   expect(useProject.getState().film).toBeUndefined()
   expect(useProject.getState()).toMatchObject({ page: 1, library: { clips: [] }, error: '重新导入' })
 })
+
+it('merges the selected local song once, even on reimport', async () => {
+  const { first, call } = setup()
+  const reply = { type: 'music', track: { id: 'local-demo', title: 'demo', bpm: 96 } } as const
+  first.resolve(reply)
+  expect(await perform({ type: 'importMusic' })).toEqual(reply)
+  call.mockResolvedValueOnce(reply)
+  await perform({ type: 'importMusic' })
+  expect(useProject.getState().library.tracks).toEqual([reply.track])
+})

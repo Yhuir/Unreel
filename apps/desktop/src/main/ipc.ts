@@ -136,6 +136,15 @@ export function bind(
     cancelled = false
     try {
       switch (request.type) {
+        case 'importMusic': {
+          const result = await dialog.showOpenDialog(window, {
+            properties: ['openFile'],
+            filters: [{ name: '音乐', extensions: ['mp3', 'wav', 'm4a'] }],
+          })
+          const file = result.filePaths[0]
+          if (result.canceled || !file) return { type: 'cancelled' }
+          return await run({ type: 'importMusic', file })
+        }
         case 'pick':
         case 'drop': {
           const sources =

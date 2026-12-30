@@ -34,12 +34,22 @@ jobs:
       - name: Expose bundled FFmpeg/FFprobe on PATH for Windows tests
         shell: pwsh
         run: |
-          node -e "import { dirname } from 'node:path'; import { path as ffmpeg } from './apps/desktop/node_modules/@seankit/ffmpeg/index.mjs'; import { path as ffprobe } from './apps/desktop/node_modules/@seankit/ffprobe/index.mjs'; console.log(dirname(ffmpeg)); console.log(dirname(ffprobe));" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          node --input-type=module -e "import { dirname } from 'node:path'; import { path as ffmpeg } from './apps/desktop/node_modules/@seankit/ffmpeg/index.mjs'; import { path as ffprobe } from './apps/desktop/node_modules/@seankit/ffprobe/index.mjs'; console.log(dirname(ffmpeg)); console.log(dirname(ffprobe));" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Typecheck and desktop unit tests
-        run: |
-          pnpm typecheck
-          pnpm --filter @unreel/desktop test
+      - name: Cache verified music
+        uses: actions/cache@v4
+        with:
+          path: packages/core/assets/cinematic-memories/music
+          key: music-${{ runner.os }}-${{ hashFiles('packages/core/assets/cinematic-memories/music-manifest.json', 'scripts/fetch-assets.mjs') }}
+
+      - run: pnpm fetch-assets
+      - run: pnpm --filter @unreel/core install:browser
+      - run: pnpm --filter @unreel/core build
+      - run: pnpm typecheck
+      - run: pnpm --filter @unreel/core test
+      - run: pnpm --filter @unreel/api test
+      - run: pnpm --filter @unreel/desktop test
+      - run: pnpm --filter @unreel/desktop test:ui
 
       - name: Package Windows installer
         run: pnpm --filter @unreel/desktop package
@@ -80,6 +90,25 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Expose bundled FFmpeg/FFprobe on PATH
+        run: |
+          node --input-type=module -e "import { dirname } from 'node:path'; import { path as ffmpeg } from './apps/desktop/node_modules/@seankit/ffmpeg/index.mjs'; import { path as ffprobe } from './apps/desktop/node_modules/@seankit/ffprobe/index.mjs'; console.log(dirname(ffmpeg)); console.log(dirname(ffprobe));" >> "$GITHUB_PATH"
+
+      - name: Cache verified music
+        uses: actions/cache@v4
+        with:
+          path: packages/core/assets/cinematic-memories/music
+          key: music-${{ runner.os }}-${{ hashFiles('packages/core/assets/cinematic-memories/music-manifest.json', 'scripts/fetch-assets.mjs') }}
+
+      - run: pnpm fetch-assets
+      - run: pnpm --filter @unreel/core install:browser
+      - run: pnpm --filter @unreel/core build
+      - run: pnpm typecheck
+      - run: pnpm --filter @unreel/core test
+      - run: pnpm --filter @unreel/api test
+      - run: pnpm --filter @unreel/desktop test
+      - run: pnpm --filter @unreel/desktop test:ui
 
       - name: Package macOS DMG
         run: pnpm --filter @unreel/desktop package

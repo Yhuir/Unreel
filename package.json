@@ -3,14 +3,16 @@
   "private": true,
   "packageManager": "pnpm@10.34.9",
   "scripts": {
+    "fetch-assets": "node scripts/fetch-assets.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "build": "pnpm -r build",
     "unreel": "tsx packages/core/src/cli.ts"
   },
   "devDependencies": {
+    "fflate": "^0.8.4",
+    "prettier": "^3.6.0",
     "tsx": "^4.20.0",
-    "typescript": "^5.9.0",
-    "prettier": "^3.6.0"
+    "typescript": "^5.9.0"
   }
 }

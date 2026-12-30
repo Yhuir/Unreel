@@ -1,9 +1,15 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { type EditPlan, type MediaAsset, type MediaCatalog, type templateIds } from './contracts.js'
-import { assetRoot, cinematicMemories } from './style-pack.js'
+import { assetRoot, musicCatalog, type MusicCatalogProvider } from './music-catalog.js'
 import { media } from './media.js'
-import { editorialRules as rules, companionRanges, score } from './editorial-rules.js'
+import {
+  editorialRules as rules,
+  companionRanges,
+  score,
+  shotFrames,
+  musicWindows,
+} from './editorial-rules.js'
 import { validatePlan } from './provider.js'
 import { stageGrades } from './color-match.js'
 import { cameraShake, bindSource } from './openfilm-adapter.js'
@@ -64,21 +70,50 @@ function previewCuts(plan: EditPlan, body: Cut[]): Cut[] {
   })
 }
 
+type Music = MusicCatalogProvider['tracks'][number]
+function bridgeLength(track: Music) {
+  const beat = 60 / track.bpm
+  const phase = track.beatsSec[0]!
+  return Math.max(1.2, Math.min(2, Math.round((1.6 + phase) / beat) * beat - phase))
+}
+function musicFor(plan: EditPlan, catalog: MediaCatalog) {
+  const library = musicCatalog(catalog.customTracks)
+  const main = library.find(plan.musicTrackId)!
+  const changes = new Map(plan.musicCues?.map((c) => [c.slotId, library.find(c.trackId)!]))
+  return { main, changes }
+}
 export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
   const assets = new Map(catalog.assets.map((asset) => [asset.id, asset]))
   const fps = plan.targetFps
-  const track = cinematicMemories.tracks.find((t) => t.id === plan.musicTrackId)!
-  const beat = track.beatsSec[1]! - track.beatsSec[0]!
+  const { main, changes } = musicFor(plan, catalog)
+  let track = main,
+    origin = 0
+  const budgets = changes.size ? musicWindows(plan).trimFrames : undefined
+  let remaining = Infinity
   let frame = 0
   const body = plan.shots.map((shot, index) => {
     const asset = assets.get(shot.clipId)!
     const start = frame / fps
     const ideal = start + (shot.outSec - shot.inSec) / shot.speed
     // Use the latest beat within the source trim. Never extend across a neighbouring take.
-    const max = Math.floor(((shot.outSec - shot.inSec) * fps) / shot.speed + 1e-6)
-    const beatSec = Math.floor((ideal + 1e-7) / beat) * beat
-    const aligned = Math.round(beatSec * fps) - frame
-    const count = index < plan.shots.length - 1 && aligned >= fps * 0.5 ? Math.min(max, aligned) : max
+    const max = shotFrames(shot, fps)
+    remaining = budgets?.get(shot.slotId) ?? remaining
+    const change = changes.get(shot.slotId)
+    if (change) {
+      track = change
+      origin = start + bridgeLength(track)
+    }
+    const elapsed = ideal - origin
+    const cycle = Math.floor(Math.max(0, elapsed) / track.durationSec) * track.durationSec
+    const local = elapsed - cycle
+    // Preserve the trim if a transient falls just after the last usable frame.
+    const beat = track.beatsSec.findLast((t) => t <= local + 0.08)
+    const aligned = beat === undefined ? max : Math.round((origin + cycle + beat) * fps) - frame
+    const count =
+      index < plan.shots.length - 1 && aligned >= fps * rules.shotSeconds.min && max - aligned <= remaining
+        ? Math.min(max, aligned)
+        : max
+    remaining -= max - count
     if (count < 1) throw new Error('Shot shorter than one frame')
     frame += count
     return {
@@ -100,22 +135,61 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
   return Object.assign(body, { preview, previewDurationSec, starts: body.map((c) => c.start) })
 }
 
-function music(duration: number, trackId: EditPlan['musicTrackId']) {
-  const track = cinematicMemories.tracks.find((t) => t.id === trackId)!
+async function music(
+  root: string,
+  plan: EditPlan,
+  catalog: MediaCatalog,
+  cuts: Cut[],
+  files: string[],
+  signal?: AbortSignal,
+) {
+  const { main, changes } = musicFor(plan, catalog)
+  const chapters = [{ at: 0, track: main }]
+  for (const [i, shot] of plan.shots.entries()) {
+    const track = changes.get(shot.slotId)
+    if (track) chapters.push({ at: cuts[i]!.start, track })
+  }
   const segments: string[] = []
-  let at = 0
-  while (at < duration - 1e-6) {
-    const from = at === 0 ? 0 : track.sections.build
-    const remaining = duration - at
-    const length = Math.min(
-      remaining,
-      (remaining > track.durationSec - from ? track.sections.outro : track.durationSec) - from,
-    )
-    const fade = [at === 0 ? 0.02 : 0.012, remaining - length < 1e-6 ? Math.min(0.85, length * 0.45) : 0.012]
-    segments.push(
-      `<audio id="music-${segments.length}" data-sound-role="music" at="${fixed(at)}" src="assets/${trackId}.wav#t=${fixed(from)},${fixed(from + length)}" overrides='[${JSON.stringify({ fade, audio: { duck: 12 } })}]'></audio>`,
-    )
-    at += length
+  const bound = new Set<string>()
+  for (const [index, { at, track }] of chapters.entries()) {
+    signal?.throwIfAborted()
+    const end = chapters[index + 1]?.at ?? cuts.at(-1)!.end
+    let start = index ? at + bridgeLength(track) : 0
+    if (end - start < rules.minMusicSegmentSeconds)
+      throw new Error('Music cues too close to the next chapter or end')
+    const ext = extname(track.path).toLowerCase()
+    if (!/^\.(mp3|wav|m4a)$/.test(ext)) throw new Error('Invalid music extension')
+    const src = 'assets/score-' + track.id + ext
+    if (!bound.has(track.id)) {
+      const info = await stat(track.path).catch((error: NodeJS.ErrnoException) => {
+        if ('size' in track && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))
+          throw new Error('Music changed since import')
+        throw error
+      })
+      if (
+        !info.isFile() ||
+        !info.size ||
+        ('size' in track && (info.size !== track.size || info.mtimeMs !== track.mtimeMs))
+      )
+        throw new Error('Music changed since import')
+      await bindSource(root, src, track.path)
+      files.push(track.path)
+      bound.add(track.id)
+    }
+    let repeat = false
+    while (end - start >= rules.minMusicSegmentSeconds) {
+      const length = Math.min(track.durationSec, end - start)
+      const last = end - (start + length) < rules.minMusicSegmentSeconds
+      const fade = [
+        Math.min(length * 0.45, repeat ? 0.12 : index ? 1.1 : 0.02),
+        Math.min(length * 0.45, !last ? 0.12 : chapters[index + 1] ? 1.2 : 0.85),
+      ]
+      segments.push(
+        `<audio id="music-${segments.length}" data-sound-role="music" at="${fixed(start)}" src="${src}#t=0,${fixed(length)}" overrides='[${JSON.stringify({ fade, audio: { duck: 12 } })}]'></audio>`,
+      )
+      start += length
+      repeat = true
+    }
   }
   return segments.join('\n')
 }
@@ -164,10 +238,6 @@ export async function compileToOpenFilm(
       [...cuts, ...panels.flat()].map((c) => c.asset),
       plan.gradeId,
       looks,
-    )
-    await copyFile(
-      join(assetRoot, plan.musicTrackId + '.wav'),
-      join(root, 'assets', plan.musicTrackId + '.wav'),
     )
     const video: string[][] = [[], [], []],
       ambient: string[][] = [[], []],
@@ -256,7 +326,7 @@ export async function compileToOpenFilm(
       ...video.map((lane) => lane.join('\n')),
       paper.join('\n'),
       ...ambient.map((a) => a.join('\n')),
-      music(duration, plan.musicTrackId),
+      await music(root, plan, catalog, cuts, files, signal),
     ]
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=${width}, height=${height}"></head><body>
 ${tracks

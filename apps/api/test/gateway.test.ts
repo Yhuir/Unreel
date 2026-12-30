@@ -73,6 +73,18 @@ const example: CloudRequest = {
 }
 let mode = 'ok'
 const upstream: { url?: string; auth?: string; body: string }[] = []
+function musicResult(mode: string) {
+  const cue = { slotId: 'b', trackId: 'gondola' }
+  if (mode === 'music') return { ...plan, musicCues: [cue] }
+  const opening = { ...plan.shots[0]!, outSec: 3 }
+  const shots = [opening, { ...plan.shots[1]!, outSec: mode === 'music-valid' ? 3 : 0.5 }]
+  const musicCues = [cue]
+  if (mode === 'music-adjacent') {
+    shots.push({ ...opening, slotId: 'c', inSec: 3, outSec: 6 })
+    musicCues.push({ slotId: 'c', trackId: 'shoreline' })
+  }
+  return { ...plan, shots, musicCues }
+}
 const model = createServer(async (req, res) => {
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(Buffer.from(chunk))
@@ -86,8 +98,9 @@ const model = createServer(async (req, res) => {
     res.end('broken ' + env.ANTIGRAVITY_API_KEY)
     return
   }
-  const result =
-    mode === 'editorial' || mode === 'invalidSplit'
+  const result = mode.startsWith('music')
+    ? musicResult(mode)
+    : mode === 'editorial' || mode === 'invalidSplit'
       ? {
           ...plan,
           previewHook: true,
@@ -636,3 +649,75 @@ it('charges normally for ignored invalid companions on v1 and split-disabled req
     'refund',
   ])
 })
+
+it('validates music metadata before charging, forwards timing and gates cues on client support', async () => {
+  const { user, token } = await register()
+  const musicMeta = {
+    id: 'local-song',
+    title: 'Summer',
+    bpm: 96,
+    durationSec: 160,
+    sections: { intro: 0, build: 15, climax: 70, outro: 142 },
+    mood: 'quiet',
+  }
+  const body = { ...example, musicTrackId: musicMeta.id }
+  for (const invalid of [
+    { path: '/private/audio.wav' },
+    { bytes: 'AAAA' },
+    { beatsSec: [0, 1] },
+    { id: 'other' },
+    { title: 'C:\\Music\\track.mp3' },
+    { bpm: 200 },
+    { sections: { ...musicMeta.sections, outro: 200 } },
+  ]) {
+    expect(
+      (await post('ai/direct', { ...body, musicMeta: { ...musicMeta, ...invalid } }, bearer(token))).status,
+    ).toBe(400)
+  }
+  expect(await logs()).toHaveLength(1)
+  expect(upstream).toHaveLength(0)
+  mode = 'music-valid'
+  const result = await post('ai/direct', { ...body, musicMeta }, bearer(token))
+  expect(result.status).toBe(200)
+  expect(await result.json()).toMatchObject({
+    credits: 0,
+    plan: { musicTrackId: 'local-song', musicCues: [{ slotId: 'b', trackId: 'gondola' }] },
+  })
+  const prompt = JSON.parse(upstream[0]!.body).messages[0].content[0].text as string
+  expect(JSON.parse(prompt.split('\n').at(-2)!).musicMeta).toEqual(musicMeta)
+  await webhook(orders(user.id))
+  mode = 'music'
+  for (const musicTrackId of ['shoreline', 'postcards', 'street-at-night']) {
+    const old = await post(
+      'ai/direct',
+      { ...example, musicTrackId, copyMode: 'chapters', idempotencyKey: 'old-' + musicTrackId },
+      bearer(token),
+    )
+    expect(old.status).toBe(200)
+    expect((await old.json()).plan).toEqual({ ...plan, copyMode: 'chapters', musicTrackId })
+  }
+})
+
+it.each(['music-tail', 'music-adjacent'])(
+  'refunds a director plan with an unusable cue (%s)',
+  async (failure) => {
+    mode = failure
+    const { token, user } = await register()
+    const musicMeta = {
+      id: example.musicTrackId,
+      bpm: 150,
+      durationSec: 136,
+      sections: { intro: 0, build: 15, climax: 70, outro: 120 },
+    }
+    const response = await post('ai/direct', { ...example, musicMeta }, bearer(token))
+    expect(upstream).toHaveLength(1)
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ error: 'director_failed_refunded' })
+    expect((await logs()).map((l) => [l.idempotencyKey, l.delta, l.balanceAfter])).toEqual([
+      ['grant:' + user.id, 10, 10],
+      ['charge:' + user.id + ':example', -10, 0],
+      ['refund:' + user.id + ':example', 10, 10],
+    ])
+    expect(await (await me(token)).json()).toMatchObject({ user: { credits: 10 } })
+  },
+)

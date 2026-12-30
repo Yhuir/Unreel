@@ -1,4 +1,4 @@
-import { editorialRules, validatePlan, type EditPlan, type MediaCatalog } from '@unreel/core'
+import { editorialRules, musicWindows, validatePlan, type EditPlan, type MediaCatalog } from '@unreel/core'
 import type { Change } from '../shared/contracts'
 
 export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): EditPlan {
@@ -24,6 +24,7 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
       break
     case 'music':
       next.musicTrackId = change.music
+      delete next.musicCues
       break
     case 'remove':
     case 'replace': {
@@ -47,6 +48,10 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
         shot.outSec = Math.min(clip.durationSec, shot.inSec + duration)
         shot.alternativeClipIds = shot.alternativeClipIds.map((id) => (id === clip.id ? shot.clipId : id))
         shot.clipId = clip.id
+      }
+      if (next.musicCues) {
+        next.musicCues = musicWindows(next).cues
+        if (!next.musicCues.length) delete next.musicCues
       }
       // Preserve unaffected layouts first. A triptych may lose a panel when both diptychs are already occupied.
       const conflicts = new Set([removed, shot.clipId])

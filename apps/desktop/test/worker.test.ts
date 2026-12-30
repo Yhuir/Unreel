@@ -1,4 +1,9 @@
 import { it, expect } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { analyzeMusic, compileToOpenFilm, validatePlan, withMusic } from '@unreel/core'
 import { MessageChannel } from 'node:worker_threads'
 import { once } from 'node:events'
 import { controller } from '../src/worker/controller'
@@ -89,4 +94,89 @@ it('protects locks, the two-shot floor and validates titles', () => {
   expect(() =>
     revise(plan, catalog, { kind: 'title', title: { ...title, primaryText: '字'.repeat(29) } }),
   ).toThrow()
+})
+
+it('removes deleted and newly opening anchors and clears chapter cues on score replacement', () => {
+  const edit = {
+    ...three,
+    shots: three.shots.map((s) => ({ ...s, outSec: 3 })),
+    musicCues: [
+      { slotId: 'b', trackId: 'shoreline' },
+      { slotId: 'c', trackId: 'gondola' },
+    ],
+  }
+  for (const slot of ['a', 'b'])
+    expect(revise(edit, catalog, { kind: 'remove', slot }).musicCues).toEqual([edit.musicCues[1]])
+  expect(revise(edit, catalog, { kind: 'music', music: 'coexistenz' }).musicCues).toBeUndefined()
+  expect(edit.musicCues).toHaveLength(2)
+})
+
+async function compileCatalog(directory: string) {
+  const assets = await Promise.all(
+    ['a', 'b', 'c', 'd'].map(async (id) => {
+      const path = join(directory, id + '.mp4')
+      await writeFile(path, id)
+      const { size, mtimeMs } = await stat(path)
+      return clip(id, { path, size, mtimeMs, hasAudio: false })
+    }),
+  )
+  return { directory, assets }
+}
+
+it('keeps usable cues and drops short chapters when successive tail shots are deleted', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'unreel-tail-'))
+  try {
+    const local = await compileCatalog(project)
+    const cue = { slotId: 'b', trackId: 'shoreline' }
+    const initial = validatePlan(
+      {
+        ...plan,
+        shots: local.assets.map(({ id }, i) => ({
+          ...plan.shots[0]!,
+          slotId: id,
+          clipId: id,
+          outSec: i === 0 ? 3 : 1.5,
+        })),
+        musicCues: [cue],
+      },
+      local,
+    )
+    const first = revise(initial, local, { kind: 'remove', slot: 'd' })
+    expect(first.musicCues).toEqual([cue])
+    expect((await compileToOpenFilm(local, first, { project })).starts).toHaveLength(3)
+    const second = revise(first, local, { kind: 'remove', slot: 'c' })
+    expect(second.musicCues).toBeUndefined()
+    expect((await compileToOpenFilm(local, second, { project })).starts).toHaveLength(2)
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
+})
+
+it('asks for reimport when a local track was deleted before compilation', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'unreel-import-'))
+  try {
+    const path = join(project, 'private.wav')
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=6', path])
+    const track = await analyzeMusic(path)
+    const local = withMusic(await compileCatalog(project), track)
+    const edit = revise(plan, local, { kind: 'music', music: track.id })
+    await rm(path)
+    const messages: unknown[] = []
+    await controller(
+      async () => {
+        await compileToOpenFilm(local, edit, { project })
+        return { type: 'ok' }
+      },
+      (m) => messages.push(m),
+    )({
+      type: 'run',
+      cache: project,
+      job: { type: 'export', resolution: '1080p', out: join(project, 'film.mp4') },
+    })
+    expect(messages).toEqual([
+      { type: 'result', reply: { type: 'error', message: '配乐文件已变更，请重新导入。' } },
+    ])
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
 })

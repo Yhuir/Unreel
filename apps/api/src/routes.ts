@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { cinematicMemories, CloudRequestSchema, prepareCloudDirector } from '@unreel/core'
+import { musicCatalog, CloudRequestSchema, prepareCloudDirector } from '@unreel/core'
 import { authenticate, credentials, issueToken, login, publicFields, register, verifyMac } from './auth.js'
 import { ApiError, packs, postCredit } from './credits.js'
 import { creditLogs, users, type Database } from './db/schema.js'
@@ -112,7 +112,7 @@ export function createApp(db: Database, env: NodeJS.ProcessEnv, timeoutMs = 6000
     const parsed = CloudRequestSchema.safeParse(raw)
     if (!parsed.success) throw new ApiError(400, 'invalid_request')
     const input = parsed.data
-    if (!cinematicMemories.tracks.some((track) => track.id === input.musicTrackId))
+    if (!musicCatalog().find(input.musicTrackId) && !input.musicMeta)
       throw new ApiError(400, 'invalid_request')
     let directCloudRequest: ReturnType<typeof prepareCloudDirector>
     try {

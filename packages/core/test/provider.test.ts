@@ -210,3 +210,36 @@ it('keeps all locked metadata even if the locks alone exceed the image limit', a
   expect(requests[2]!.payload).toContain('lock-25')
   expect(requests[2]!.payload.match(/data:image\/jpeg;base64,/g)).toHaveLength(24)
 })
+
+it('sends only the selected local timing metadata to the cloud director', async () => {
+  const track = {
+    id: 'local-selected',
+    title: 'private birthday',
+    path: '/private/party.wav',
+    size: 4000,
+    mtimeMs: 1234,
+    bpm: 96,
+    durationSec: 18,
+    beatsSec: [0, 0.625, 1.25],
+    sections: { intro: 0, build: 4, climax: 10, outro: 15 },
+  }
+  const expected = { ...plan, musicTrackId: track.id }
+  responses = [JSON.stringify({ plan: expected, credits: 0 })]
+  const result = await directEditPlan(
+    { ...catalog, customTracks: [track] },
+    {
+      director: 'cloud',
+      musicTrackId: track.id,
+      cloud: { url: base.slice(0, -3), token: 'token', idempotencyKey: 'custom' },
+    },
+  )
+  expect(result).toEqual(expected)
+  const payload = requests[0]!.payload
+  expect(JSON.parse(payload).musicMeta).toEqual({
+    id: track.id,
+    bpm: 96,
+    durationSec: 18,
+    sections: track.sections,
+  })
+  expect(payload).not.toMatch(/private|party|beatsSec|mtimeMs|customTracks/)
+})

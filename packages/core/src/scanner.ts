@@ -524,7 +524,12 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
     throw new Error('A must_keep source is missing')
   assets.sort((a, b) => a.capturedAt.localeCompare(b.capturedAt) || a.path.localeCompare(b.path))
   skipped.sort((a, b) => a.path.localeCompare(b.path))
-  const catalog = MediaCatalogSchema.parse({ directory: root, assets, skipped })
+  const catalog = MediaCatalogSchema.parse({
+    directory: root,
+    assets,
+    skipped,
+    customTracks: previous?.catalog.customTracks,
+  })
   await saveState(project, { ...previous, version: 1, catalog })
   return catalog
 }
