@@ -1,20 +1,132 @@
 // Only this module knows the pinned engine layout. Its CLI opens Studio even for look.
 // Use the film plugin directly in a private process with its own link registry and no credentials.
+import { MediaError } from './media.js'
+import { createHash } from 'node:crypto'
 import { execFileSync, fork } from 'node:child_process'
-import fs, { copyFile, realpath } from 'node:fs/promises'
-import { join, isAbsolute } from 'node:path'
+import fs, { realpath } from 'node:fs/promises'
+import { join, isAbsolute, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const plugin = new URL('./plugins/film/lib/', import.meta.resolve('openfilm/package.json'))
-export async function copyTransforms(folder: string, input: 'hlg' | 'pq' | 'apple-log') {
-  for (const file of ['in-' + input + '.ctf', 'out-rec709.ctf']) {
-    await copyFile(
-      fileURLToPath(import.meta.resolve('openfilm/color/transforms/' + file)),
-      join(folder, file),
-    )
+type Cube = { size: number; lut: Float32Array; shaper: null }
+interface ColorEngine {
+  parseColorTransform(text: string, name: string): unknown[]
+  compile(ops: unknown[]): (r: number, g: number, b: number, out: number[]) => void
+  bake(ops: unknown[], options: { size: number }): Cube
+  sampleBaked(cube: Cube, r: number, g: number, b: number, out: number[]): void
+  cubeText(cube: Cube, title: string): string
+  cdlXml(name: string, values: { slope: number[]; offset: number[]; saturation: number }): string
+  newCtf(id: string): string
+  setOp(ctf: string, name: string, xml: string): string
+}
+export const colorEngine = (): Promise<ColorEngine> => import(String('openfilm/color'))
+export function displayTransforms(hdr: 'HLG' | 'PQ' | 'Log' | 'SDR', transfer: string) {
+  if (hdr === 'SDR') return []
+  if (hdr === 'Log' && !/apple[ -]?log/i.test(transfer))
+    throw new MediaError('Unknown Log profile. Convert source to Rec.709 first.')
+  const profile = hdr === 'HLG' ? 'hlg' : hdr === 'PQ' ? 'pq' : 'apple-log'
+  return ['in-' + profile + '.ctf', 'out-rec709.ctf'].map((name) => ({
+    name,
+    path: fileURLToPath(import.meta.resolve('openfilm/color/transforms/' + name)),
+  }))
+}
+type Transform = ReturnType<typeof displayTransforms>
+const displays = new Map<string, Promise<(rgb: Buffer) => void>>()
+async function makeDisplay(files: Transform) {
+  const { parseColorTransform, bake, sampleBaked } = await colorEngine()
+  const ops = await Promise.all(
+    files.map(async (f) => parseColorTransform(await fs.readFile(f.path, 'utf8'), f.name)),
+  )
+  const table = bake(ops.flat(), { size: 65 })
+  const sample = [0, 0, 0]
+  return (rgb: Buffer) => {
+    for (let i = 0; i < rgb.length; i += 3) {
+      sampleBaked(table, rgb[i]! / 255, rgb[i + 1]! / 255, rgb[i + 2]! / 255, sample)
+      for (let j = 0; j < 3; j++) rgb[i + j] = Math.max(0, Math.min(255, Math.round(sample[j]! * 255)))
+    }
   }
 }
+export function displayMapper(files: Transform) {
+  const key = files[0]?.name
+  if (!key) return undefined
+  const existing = displays.get(key)
+  if (existing) return existing
+  const ready = makeDisplay(files).catch((error) => {
+    displays.delete(key)
+    throw error
+  })
+  displays.set(key, ready)
+  return ready
+}
+
+interface SeekableGrades {
+  gradeRange(time: number[]): { from: number; to: number }
+  gradeKey(file: string, luts: string[], fine: boolean, range: { from: number; to: number }): string | null
+  gradedCopy(root: string, key: string): string | null
+}
+// A seekable graded clip already contains the engine's LUT pass. Reuse only a
+// cache hit for this exact source revision, cut range and ordered transforms.
+export async function gradedFrameSource(
+  root: string,
+  index: number,
+  source: string,
+  from: number,
+  to: number,
+  names: string[],
+) {
+  const file = join(root, 'assets', 'shot-' + index + extname(source))
+  const [linked, original] = await Promise.all([
+    fs.stat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    }),
+    fs.stat(source),
+  ])
+  if (!linked || linked.dev !== original.dev || linked.ino !== original.ino) return
+  const { gradeKey, gradeRange, gradedCopy }: SeekableGrades = await import(
+    String('openfilm/kernel/seekable')
+  )
+  const range = gradeRange([Number(from.toFixed(9)), Number(to.toFixed(9))])
+  const key = gradeKey(
+    file,
+    names.map((name) => join(root, 'looks', name)),
+    false,
+    range,
+  )
+  const path = key && gradedCopy(root, key)
+  if (path) return { path, origin: range.from }
+}
+
+// Same content key and grid as the pinned engine's seekable stageGrade.
+// Reuse its exact file when available. A stand-alone cover need not have a film build.
+export async function stageCube(
+  files: { name: string; text: string }[],
+  destination: string,
+  filmRoot?: string,
+) {
+  if (files.length === 1) return fs.writeFile(destination, files[0]!.text)
+  const hash = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16)
+  const key = hash(['65', ...files.map((file) => hash(file.text))].join('\0'))
+  if (filmRoot) {
+    try {
+      await fs.copyFile(join(filmRoot, '.openfilm', 'cache', 'seek', 'grade-' + key + '.cube'), destination)
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  let cube = cubeCache.get(key)
+  if (!cube) {
+    const { parseColorTransform, bake, cubeText } = await colorEngine()
+    const ops = files.flatMap((file) => parseColorTransform(file.text, file.name))
+    cube = cubeText(bake(ops, { size: 65 }), 'Unreel')
+    if (cubeCache.size >= 6) cubeCache.delete(cubeCache.keys().next().value!)
+    cubeCache.set(key, cube)
+  }
+  await fs.writeFile(destination, cube)
+}
+const cubeCache = new Map<string, string>()
 
 interface Reference {
   name: string
@@ -29,9 +141,17 @@ interface MediaLinks {
 }
 const mediaLinks = (): Promise<MediaLinks> => import(String('openfilm/kernel/media-links'))
 function unsupportedLink(error: unknown) {
-  return ['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL', 'EMLINK', 'UNKNOWN'].includes(
-    (error as NodeJS.ErrnoException).code ?? '',
-  )
+  return [
+    'EXDEV',
+    'EPERM',
+    'EACCES',
+    'ENOTSUP',
+    'EOPNOTSUPP',
+    'ENOSYS',
+    'EINVAL',
+    'EMLINK',
+    'UNKNOWN',
+  ].includes((error as NodeJS.ErrnoException).code ?? '')
 }
 export async function bindSource(root: string, name: string, path: string) {
   const target = join(root, name)

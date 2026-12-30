@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Check, LockKeyhole, X } from 'lucide-react'
+import type { CoverSpec } from '@unreel/core'
+import { Check, Download, LockKeyhole, X } from 'lucide-react'
 import type { Command, Preferences, Settings } from '../shared/contracts'
 import { perform, send, useProject } from './store'
 
@@ -333,6 +334,141 @@ export function ProgressPanel() {
         >
           {cancelling ? '正在取消…' : '取消'}
         </button>
+      </div>
+    </Modal>
+  )
+}
+
+export function CoverDialog({ close }: { close: () => void }) {
+  const clips = useProject((s) => s.library.clips).filter((c) => c.mark !== 'exclude')
+  const [draft, setDraft] = useState<CoverSpec>()
+  const [row, setRow] = useState(0)
+  const [url, setUrl] = useState('')
+  const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const rendered = useRef<CoverSpec | undefined | null>(null)
+  // Coalesce edits while a seek is in flight. Only schedule the latest draft.
+  useEffect(
+    () => () => {
+      void send({ type: 'coverClose' })
+    },
+    [],
+  )
+  useEffect(() => {
+    if (busy || saving || rendered.current === draft) return
+    const timer = setTimeout(
+      async () => {
+        setBusy(true)
+        setStatus('')
+        const reply = await send({ type: 'coverPreview', spec: draft })
+        if (reply.type === 'cover') {
+          rendered.current = draft ?? reply.spec
+          setDraft((value) => value ?? reply.spec)
+          setUrl(reply.url)
+        } else {
+          rendered.current = draft
+          setUrl('')
+          setStatus(reply.type === 'error' ? reply.message : '未能生成封面。')
+        }
+        setBusy(false)
+      },
+      draft ? 140 : 0,
+    )
+    return () => clearTimeout(timer)
+  }, [busy, saving, draft])
+  async function save() {
+    if (!draft || saving || busy || rendered.current !== draft) return
+    setSaving(true)
+    const reply = await send({ type: 'coverExport', spec: draft })
+    setStatus(reply.type === 'ok' ? '已保存 JPG 封面' : reply.type === 'error' ? reply.message : '')
+    setSaving(false)
+  }
+  const selected = draft?.frames[row]
+  return (
+    <Modal name="3:4 封面" close={saving ? undefined : close}>
+      <div className="cover-editor">
+        <div className="cover-picture" aria-busy={busy}>
+          {url ? <img alt="三拼封面预览" src={url} /> : <span>{status || '正在挑选画面…'}</span>}
+        </div>
+        {draft && (
+          <fieldset className="cover-controls" disabled={saving} aria-busy={saving}>
+            <fieldset>
+              <legend>选择画面</legend>
+              <div className="cover-tabs">
+                {['上格', '中格', '下格'].map((label, i) => (
+                  <button key={label} aria-pressed={row === i} onClick={() => setRow(i)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="cover-clips">
+                {clips.map((clip) => (
+                  <button
+                    key={clip.id}
+                    aria-pressed={selected?.clipId === clip.id}
+                    title={selected?.clipId === clip.id ? '再点一次切换取帧位置' : clip.name}
+                    onClick={() => {
+                      const frames = structuredClone(draft.frames)
+                      const fraction =
+                        selected?.clipId !== clip.id
+                          ? 0.5
+                          : selected.atSec / clip.duration < 0.35
+                            ? 0.5
+                            : selected.atSec / clip.duration < 0.65
+                              ? 0.8
+                              : 0.2
+                      frames[row] = { clipId: clip.id, atSec: clip.duration * fraction }
+                      setDraft({ ...draft, frames })
+                    }}
+                  >
+                    <img loading="lazy" src={clip.poster} alt={clip.name} />
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <label>
+              封面标题
+              <input
+                maxLength={48}
+                value={draft.title}
+                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+              />
+            </label>
+            <label>
+              副标题
+              <input
+                placeholder="选填"
+                maxLength={64}
+                value={draft.subtitle ?? ''}
+                onChange={(e) => setDraft({ ...draft, subtitle: e.target.value })}
+              />
+            </label>
+            <fieldset>
+              <legend>版式</legend>
+              <div className="cover-tabs">
+                {(['editorial-center', 'handwritten-asym'] as const).map((layout) => (
+                  <button
+                    key={layout}
+                    aria-pressed={layout === draft.layout}
+                    onClick={() => setDraft({ ...draft, layout })}
+                  >
+                    {layout === 'editorial-center' ? '经典居中' : '手写非对称'}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <div role="status">{busy ? '正在更新预览…' : status}</div>
+            <button
+              className="primary"
+              disabled={!url || busy || saving || rendered.current !== draft}
+              onClick={() => void save()}
+            >
+              <Download />
+              {saving ? '正在保存…' : '导出封面 JPG'}
+            </button>
+          </fieldset>
+        )}
       </div>
     </Modal>
   )

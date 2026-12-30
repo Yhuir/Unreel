@@ -27,7 +27,7 @@ export class MediaAccess {
     if (
       !file ||
       !/^[a-f0-9]{64}$/.test(relative(this.root, dirname(file))) ||
-      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.mp4$/.test(basename(file))
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(mp4|jpg)$/.test(basename(file))
     )
       return
     this.retired.add(file)
@@ -49,7 +49,7 @@ export class MediaAccess {
     if (
       !/^unreel-media:\/\/local\/[a-f0-9-]{36}$/.test(url) ||
       !inside(this.root, file) ||
-      !['.webp', '.mp4'].includes(extname(file))
+      !['.webp', '.mp4', '.jpg'].includes(extname(file))
     )
       throw new Error('无效媒体')
     this.files.set(url, file)
@@ -81,7 +81,11 @@ export class MediaAccess {
         const { start, end } = bytes
         const headers = new Headers({
           'Accept-Ranges': 'bytes',
-          'Content-Type': path.endsWith('.mp4') ? 'video/mp4' : 'image/webp',
+          'Content-Type': path.endsWith('.mp4')
+            ? 'video/mp4'
+            : path.endsWith('.jpg')
+              ? 'image/jpeg'
+              : 'image/webp',
           'Content-Length': String(end - start + 1),
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',

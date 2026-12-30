@@ -44,6 +44,7 @@ it('renders, checks and decodes the offline film and its proxy', async () => {
     out,
     project,
     contactSheet: sheet,
+    cover: true,
     title: 'A < B & 旅行',
     onProgress: (step) => stages.add(step),
   })
@@ -65,13 +66,15 @@ it('renders, checks and decodes the offline film and its proxy', async () => {
   expect((await probe(sheet)).video.width).toBe(1926)
   const state = await loadState(project)
   expect(state?.quality).toEqual(quality)
+  expect(state?.cover?.frames).toHaveLength(3)
+  expect((await probe(join(root, 'golden.cover.jpg'))).video).toMatchObject({ width: 1080, height: 1440 })
   expect(catalog).toEqual(state?.catalog)
   expect(state?.catalog.assets.some((a) => a.audioActivity > 0)).toBe(true)
   expect(state?.catalog.assets.some((a) => !a.hasAudio)).toBe(true)
   const html = await readFile(join(film.root, 'film.html'), 'utf8')
   expect(html).toContain('"duck":12')
   expect(html).toContain('"fade":[0.02,0.02]')
-  expect(html).toContain('natural-film.cube')
+  expect(html).toContain('south-sun.cube')
   expect(await readFile(join(film.root, 'title.html'), 'utf8')).toContain('A &lt; B &amp; 旅行')
   const proxy = await createPlaybackProxy(film.root, 'assets/shot-0.mp4')
   expect((await stat(proxy)).size).toBeGreaterThan(1000)

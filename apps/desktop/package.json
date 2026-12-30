@@ -9,6 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:ui": "node test/cover-dialog.mjs",
     "build": "node build.mjs && vite build",
     "start": "node start.mjs",
     "package": "pnpm --filter @unreel/core build && pnpm build && node prepare-package.mjs && electron-builder"

@@ -46,7 +46,12 @@ export function validatePlan(
   catalog: { assets: Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'>[] },
 ) {
   const plan = EditPlanSchema.parse(input)
+  if (!pack.tracks.some((track) => track.id === plan.musicTrackId)) throw new Error('Unknown music track')
   const assets = new Map(catalog.assets.filter((a) => a.mark !== 'exclude').map((a) => [a.id, a]))
+  for (const frame of plan.cover?.frames ?? []) {
+    const clip = assets.get(frame.clipId)
+    if (!clip || frame.atSec >= clip.durationSec) throw new Error('Invalid cover frame')
+  }
   const slots = new Set<string>()
   const used = new Map<string, [number, number][]>()
   for (const shot of plan.shots) {
@@ -400,9 +405,10 @@ function planPrompt(clips: unknown[], duration: number, o: DirectOptions) {
     'Images correspond to the first 24 candidates. Any remaining locked clips are metadata only.',
     "Choose the user's requested format, track and grade where given. Keep cuts on musical beats, particularly through the climax.",
     'Return only JSON matching this schema. Use at least two shots. Images follow list order.',
-    JSON.stringify(z.toJSONSchema(EditPlanSchema, { io: 'input' })),
+    JSON.stringify(z.toJSONSchema(EditPlanSchema.omit({ cover: true }), { io: 'input' })),
     JSON.stringify({
       targetSeconds: duration,
+      grades: pack.grades,
       tracks: pack.tracks,
       aspectRatio: o.aspectRatio,
       targetFps: o.targetFps,
@@ -455,7 +461,7 @@ async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOption
     tier: Object.entries(cloudTiers).find(([, v]) => v.durationSec === duration)?.[0],
     durationSec: duration,
     stylePackId: pack.id,
-    gradeId: o.gradeId ?? 'natural-film',
+    gradeId: o.gradeId ?? 'south-sun',
     musicTrackId: o.musicTrackId ?? 'postcards',
     aspectRatio:
       o.aspectRatio ??

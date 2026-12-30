@@ -10,6 +10,7 @@ import {
   type MediaAsset,
   type UnreelProjectState,
 } from './contracts.js'
+import { displayMapper, displayTransforms } from './openfilm-adapter.js'
 import { MediaError, media, probe, rate, pathKey } from './media.js'
 
 export function detectTransfer(transfer: string, profile = ''): MediaAsset['hdr'] {
@@ -36,16 +37,65 @@ export async function loadState(project: string) {
 }
 
 const unit = (v: number) => Math.max(0, Math.min(1, v))
+
+// Full-range RGB to BT.709 studio swing (the units reported by signalstats).
+function colorMeter() {
+  let size = 0
+  const bins = new Uint32Array(256)
+  let ySum = 0,
+    uSum = 0,
+    vSum = 0,
+    sat = 0
+  function pixel(rgb: Buffer, i: number) {
+    size++
+    const r = rgb[i]!,
+      g = rgb[i + 1]!,
+      b = rgb[i + 2]!
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    const y = Math.round(16 + (luma * 219) / 255)
+    const u = Math.round(((b - luma) * 112) / (255 * 0.9278))
+    const v = Math.round(((r - luma) * 112) / (255 * 0.7874))
+    bins[y] = bins[y]! + 1
+    ySum += y
+    uSum += u
+    vSum += v
+    sat += Math.floor(Math.sqrt(u * u + v * v))
+  }
+  const percentile = (p: number) => {
+    let sum = 0
+    return bins.findIndex((count) => (sum += count) >= size * p)
+  }
+  function stats() {
+    return {
+      yLow: percentile(0.1),
+      yAvg: ySum / size,
+      yHigh: percentile(0.9),
+      satAvg: sat / size,
+      uAvg: 128 + uSum / size,
+      vAvg: 128 + vSum / size,
+    }
+  }
+  return { pixel, stats }
+}
+export function colorStats(rgb: Buffer) {
+  if (!rgb.length || rgb.length % 3) throw new MediaError('Expected RGB24 pixels')
+  const meter = colorMeter()
+  for (let i = 0; i < rgb.length; i += 3) meter.pixel(rgb, i)
+  return meter.stats()
+}
 async function imageSignals(
   path: string,
   duration: number,
   thumbnail: string,
   ratio: number,
+  matrix: string | undefined,
+  map: ((rgb: Buffer) => void) | undefined,
   signal?: AbortSignal,
 ) {
   // Measure only image pixels. Letterbox padding would bias exposure and duplicate detection.
   const width = Math.max(2, 2 * Math.round(80 * Math.min(1, ratio)))
   const height = Math.max(2, 2 * Math.round(80 * Math.min(1, 1 / ratio)))
+  const meter = colorMeter()
   const pixels = width * height
   const count = Math.max(1, Math.min(12, Math.floor(duration * 2)))
   const samples: (Pick<MediaAsset, 'brightness' | 'motion' | 'sharpness' | 'exposure' | 'fingerprint'> & {
@@ -69,7 +119,7 @@ async function imageSignals(
         '-map',
         '0:V:0',
         '-vf',
-        `scale=${width}:${height}:flags=area,setsar=1,format=rgb24`,
+        `scale=${width}:${height}:flags=area:in_color_matrix=${matrix && matrix !== 'unknown' ? 'auto' : 'bt709'},setsar=1,format=rgb24`,
         '-frames:v',
         '1',
         '-f',
@@ -79,6 +129,7 @@ async function imageSignals(
       signal,
     )
     if (rgb.length !== pixels * 3) continue
+    map?.(rgb)
     const gray = Buffer.alloc(pixels)
     let sum = 0,
       edge = 0,
@@ -86,6 +137,7 @@ async function imageSignals(
       diff = 0,
       hash = 0n
     for (let i = 0; i < pixels; i++) {
+      meter.pixel(rgb, i * 3)
       const y = (rgb[i * 3]! * 54 + rgb[i * 3 + 1]! * 183 + rgb[i * 3 + 2]! * 19) >> 8
       gray[i] = y
       sum += y
@@ -167,6 +219,7 @@ async function imageSignals(
     await rm(tmp, { force: true })
   }
   return {
+    colorStats: meter.stats(),
     brightness: mean('brightness'),
     sharpness: mean('sharpness'),
     motion: mean('motion'),
@@ -176,6 +229,22 @@ async function imageSignals(
   }
 }
 
+// Second-order Butterworth sections, with state carried across PCM chunks.
+function section(hz: number, high: boolean) {
+  const k = Math.tan((Math.PI * hz) / 8000)
+  const norm = 1 / (1 + Math.SQRT2 * k + k * k)
+  const b = (high ? 1 : k * k) * norm
+  const a1 = 2 * (k * k - 1) * norm,
+    a2 = (1 - Math.SQRT2 * k + k * k) * norm
+  let z1 = 0,
+    z2 = 0
+  return (input: number) => {
+    const out = b * input + z1
+    z1 = (high ? -2 : 2) * b * input - a1 * out + z2
+    z2 = b * input - a2 * out
+    return out
+  }
+}
 // Speech-band energy is a hint for selection. The mixer runs its own speech detector.
 async function audioSignals(path: string, signal?: AbortSignal) {
   const activeSec: [number, number][] = [],
@@ -184,51 +253,47 @@ async function audioSignals(path: string, signal?: AbortSignal) {
   let remainder = Buffer.alloc(0),
     blocks = 0,
     active = 0
-  const append = (list: [number, number][]) => {
+  const append = (list: [number, number][], length: number) => {
     const last = list.at(-1)
-    if (last?.[1] === blocks / 4) last[1] = (blocks + 1) / 4
-    else list.push([blocks / 4, (blocks + 1) / 4])
+    if (last?.[1] === blocks / 4) last[1] = blocks / 4 + length
+    else list.push([blocks / 4, blocks / 4 + length])
+  }
+  const lowCut = section(20, true),
+    windCut = section(150, false)
+  const voiceCut = section(300, true),
+    voiceTop = section(3400, false)
+  let total = 0,
+    wind = 0
+  const consume = (pcm: Buffer) => {
+    let sum = 0
+    for (let j = 0; j + 1 < pcm.length; j += 2) {
+      const value = pcm.readInt16LE(j) / 32768
+      total += value * value
+      wind += windCut(lowCut(value)) ** 2
+      sum += voiceTop(voiceCut(value)) ** 2
+    }
+    const rms = Math.sqrt(sum / (pcm.length / 2))
+    energy.push(rms)
+    if (rms > 0.003) {
+      active++
+      append(activeSec, pcm.length / 16000)
+    }
+    if (rms > 0.025) append(voiceEnergySec, pcm.length / 16000)
+    blocks++
   }
   await media(
     'ffmpeg',
-    [
-      '-v',
-      'error',
-      '-i',
-      path,
-      '-map',
-      '0:a:0',
-      '-vn',
-      '-ac',
-      '1',
-      '-ar',
-      '8000',
-      '-af',
-      'highpass=f=100,lowpass=f=3400',
-      '-f',
-      's16le',
-      '-',
-    ],
+    ['-v', 'error', '-i', path, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'],
     signal,
     undefined,
     (data) => {
       const buffer = Buffer.concat([remainder, data])
       let i = 0
-      for (; i + 4000 <= buffer.length; i += 4000) {
-        let sum = 0
-        for (let j = i; j < i + 4000; j += 2) sum += buffer.readInt16LE(j) ** 2
-        const rms = Math.sqrt(sum / 2000) / 32768
-        energy.push(rms)
-        if (rms > 0.003) {
-          active++
-          append(activeSec)
-        }
-        if (rms > 0.025) append(voiceEnergySec)
-        blocks++
-      }
+      for (; i + 4000 <= buffer.length; i += 4000) consume(buffer.subarray(i, i + 4000))
       remainder = Buffer.from(buffer.subarray(i))
     },
   )
+  if (remainder.length >= 2) consume(remainder)
   // A continuously loud bed with < 7 dB interdecile range (water, wind)
   // should not trigger music ducking throughout the entire shot.
   energy.sort((a, b) => a - b)
@@ -236,10 +301,19 @@ async function audioSignals(path: string, signal?: AbortSignal) {
     blocks >= 8 &&
     active / blocks > 0.95 &&
     energy[Math.floor(0.9 * blocks)]! < 2.24 * energy[Math.floor(0.1 * blocks)]!
-  return { activeSec, voiceEnergySec, steadyAmbience, audioActivity: active / Math.max(1, blocks) }
+  return {
+    activeSec,
+    voiceEnergySec,
+    steadyAmbience,
+    windRatio: total ? unit(wind / total) : 0,
+    audioActivity: active / Math.max(1, blocks),
+  }
 }
 async function analyze(
-  path: string, id: string, thumbnail: string, signal: AbortSignal,
+  path: string,
+  id: string,
+  thumbnail: string,
+  signal: AbortSignal,
   preview?: (durationSec: number, date: number) => Promise<void>,
 ) {
   const { video, audio, format } = await probe(path, signal)
@@ -256,22 +330,33 @@ async function analyze(
     Object.values(tags).find((t) => /^apple[ -]?log/i.test(t)) ?? video.color_transfer ?? 'unknown'
   const date = Date.parse(tags.creation_time ?? tags['com.apple.quicktime.creationdate'] ?? '')
   await preview?.(durationSec, date)
-  const visual = await imageSignals(path, durationSec, thumbnail, rotated ? 1 / aspect : aspect, signal)
+  const hdr = detectTransfer(
+    transfer,
+    Object.values(tags)
+      .filter((t) => /^(apple |s-|c-|v-|d-)?log/i.test(t))
+      .join(' '),
+  )
+  const map = await displayMapper(displayTransforms(hdr, transfer))
+  const visual = await imageSignals(
+    path,
+    durationSec,
+    thumbnail,
+    rotated ? 1 / aspect : aspect,
+    video.color_space,
+    map,
+    signal,
+  )
   const sound = audio
     ? await audioSignals(path, signal)
-    : { activeSec: [], voiceEnergySec: [], audioActivity: 0 }
+    : { activeSec: [], voiceEnergySec: [], audioActivity: 0, windRatio: 0 }
   return {
     id,
     path,
     durationSec,
     thumbnail,
     transfer,
-    hdr: detectTransfer(
-      transfer,
-      Object.values(tags)
-        .filter((t) => /^(apple |s-|c-|v-|d-)?log/i.test(t))
-        .join(' '),
-    ),
+    matrix: video.color_space,
+    hdr,
     width: rotated ? video.height : video.width,
     height: rotated ? video.width : video.height,
     fps: rate(video.avg_frame_rate) || rate(video.r_frame_rate),
@@ -283,7 +368,10 @@ async function analyze(
 }
 
 const videoName = /\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts|mpg|mpeg)$/i
-export type PosterSource = Pick<MediaAsset, 'id'|'path'|'mark'|'durationSec'|'capturedAt'|'size'|'mtimeMs'|'bestSec'>
+export type PosterSource = Pick<
+  MediaAsset,
+  'id' | 'path' | 'mark' | 'durationSec' | 'capturedAt' | 'size' | 'mtimeMs' | 'bestSec'
+>
 export interface ScanOptions {
   project: string
   concurrency?: number
@@ -332,8 +420,7 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
       if (ignore.has(pathKey(path)) || pathKey(path) === pathKey(project)) continue
       const info = await lstat(path)
       if (info.isDirectory()) await visit(path)
-      else if (info.isFile() && videoName.test(path))
-        files.push(path)
+      else if (info.isFile() && videoName.test(path)) files.push(path)
     }
   }
   if (previous) {
@@ -366,17 +453,38 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
         if (!size) throw new MediaError('Empty media file')
         const cached =
           prior &&
+          prior.colorStats &&
+          prior.windRatio !== undefined &&
           prior.size === size &&
           prior.mtimeMs === mtimeMs &&
           pathKey(prior.thumbnail) === pathKey(thumbnail) &&
           lstatSync(thumbnail, { throwIfNoEntry: false })?.isFile()
         const preview = options.onPreview
         if (preview && cached) await preview({ ...prior, mark }, signal, unique.length)
-        const info = cached ? prior : await analyze(path, id, thumbnail, signal, preview &&
-          ((durationSec, date) => preview({
-            path, id, mark, size, mtimeMs, durationSec, bestSec: durationSec / 2,
-            capturedAt: new Date(Number.isFinite(date) ? date : mtimeMs).toISOString(),
-          }, signal, unique.length)))
+        const info = cached
+          ? prior
+          : await analyze(
+              path,
+              id,
+              thumbnail,
+              signal,
+              preview &&
+                ((durationSec, date) =>
+                  preview(
+                    {
+                      path,
+                      id,
+                      mark,
+                      size,
+                      mtimeMs,
+                      durationSec,
+                      bestSec: durationSec / 2,
+                      capturedAt: new Date(Number.isFinite(date) ? date : mtimeMs).toISOString(),
+                    },
+                    signal,
+                    unique.length,
+                  )),
+            )
         const capturedAt =
           'capturedAt' in info
             ? info.capturedAt
@@ -424,11 +532,31 @@ export async function scanDirectory(directory: string, options: ScanOptions) {
 /** Display still, separate from the private low-resolution director contact strip. */
 export async function posterFrame(asset: PosterSource, signal?: AbortSignal) {
   for (const at of [asset.bestSec, 0]) {
-    const { data } = await media('ffmpeg', [
-      '-v', 'error', '-ss', String(at), '-i', asset.path,
-      '-map', '0:V:0', '-vf', 'scale=640:360:force_original_aspect_ratio=decrease',
-      '-frames:v', '1', '-map_metadata', '-1', '-c:v', 'png', '-f', 'image2pipe', '-',
-    ], signal)
+    const { data } = await media(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-ss',
+        String(at),
+        '-i',
+        asset.path,
+        '-map',
+        '0:V:0',
+        '-vf',
+        'scale=640:360:force_original_aspect_ratio=decrease',
+        '-frames:v',
+        '1',
+        '-map_metadata',
+        '-1',
+        '-c:v',
+        'png',
+        '-f',
+        'image2pipe',
+        '-',
+      ],
+      signal,
+    )
     if (data.length) return data
   }
   throw new MediaError('No poster frame')

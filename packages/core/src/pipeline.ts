@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs'
 import { loadState, scanDirectory, saveState, type ScanOptions } from './scanner.js'
 import { directEditPlan, selectDirector, type DirectOptions } from './provider.js'
 import { compileToOpenFilm, type CompiledFilm } from './compiler.js'
+import { renderCover, selectCoverSpec } from './cover.js'
 import { runEngine } from './openfilm-adapter.js'
 import { media, probe, rate, pathKey } from './media.js'
 
@@ -28,6 +29,12 @@ export async function checkOutput(file: string, film: CompiledFilm, signal?: Abo
     throw new Error('Unexpected frame count, resolution or rate')
   if (Math.abs(Number(video.start_time ?? 0) - Number(audio.start_time ?? 0)) > 0.25)
     throw new Error('A/V start mismatch')
+  const select = film.sampleFrames?.map((n) => 'eq(n,' + n + ')').join('+')
+  const samples = select
+    ? ",metadata=mode=delete:key=lavfi.blackframe.pblack,select='" +
+      select +
+      "',scale=160:90:flags=area,signalstats,metadata=mode=print:file=-"
+    : ''
   const { data, log } = await media(
     'ffmpeg',
     [
@@ -36,7 +43,7 @@ export async function checkOutput(file: string, film: CompiledFilm, signal?: Abo
       '-i',
       file,
       '-vf',
-      'blackframe=amount=98:threshold=32,metadata=mode=print:key=lavfi.blackframe.pblack:file=-',
+      'blackframe=amount=98:threshold=32,metadata=mode=print:key=lavfi.blackframe.pblack:file=-' + samples,
       '-af',
       'ebur128=peak=true:framelog=verbose',
       '-f',
@@ -46,7 +53,17 @@ export async function checkOutput(file: string, film: CompiledFilm, signal?: Abo
     signal,
   )
   const summary = log.slice(log.lastIndexOf('Summary:'))
+  const metadata = data.toString()
+  const values = (key: string) =>
+    [...metadata.matchAll(new RegExp('lavfi[.]signalstats[.]' + key + 'AVG=([0-9.]+)', 'g'))].map((m) =>
+      Number(m[1]),
+    )
+  const spread = (v: number[]) => Math.max(...v) - Math.min(...v)
+  const y = values('Y')
   return MeasurementsSchema.parse({
+    colorSpread: select
+      ? { samples: y.length, y: spread(y), u: spread(values('U')), v: spread(values('V')) }
+      : undefined,
     width: video.width,
     height: video.height,
     frames: Number(video.nb_frames),
@@ -55,7 +72,7 @@ export async function checkOutput(file: string, film: CompiledFilm, signal?: Abo
     colorSpace: video.color_space,
     colorTransfer: video.color_transfer,
     colorPrimaries: video.color_primaries,
-    blackFrames: data.toString().match(/lavfi\.blackframe\.pblack=/g)?.length ?? 0,
+    blackFrames: metadata.match(/lavfi\.blackframe\.pblack=/g)?.length ?? 0,
     lufs: Number(/I:\s+(-?[\d.]+) LUFS/.exec(summary)?.[1]),
     peakDbtp: Number(/Peak:\s+(-?[\d.]+) dBFS/.exec(summary)?.[1]),
   })
@@ -176,6 +193,11 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
   const stale = await completedFilms(project)
   const film = await compileToOpenFilm(catalog, plan, { project, resolution: settings.resolution, signal })
   const output = resolve(settings.out)
+  const cover = settings.cover
+    ? settings.cover === true
+      ? output.slice(0, -4) + '.cover.jpg'
+      : resolve(settings.cover)
+    : undefined
   let quality
   try {
     progress('renderAndVerify')
@@ -183,7 +205,12 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
       signal,
       onProgress: (n, total) => onProgress?.('renderAndVerify', (0.95 * n) / total),
     })
+    if (cover) {
+      plan.cover ??= selectCoverSpec(plan, catalog)
+      await renderCover(plan, catalog, plan.cover, cover, { signal, filmRoot: film.root })
+    }
     const state: UnreelProjectState = {
+      cover: plan.cover,
       version: 1,
       director,
       catalog,
@@ -201,7 +228,7 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
   for (const root of stale) {
     const prefix = pathKey(root) + sep
     if (
-      [output, settings.contactSheet, ...catalog.assets.map((a) => a.path)].some(
+      [output, cover, settings.contactSheet, ...catalog.assets.map((a) => a.path)].some(
         (path) => path && pathKey(path).startsWith(prefix),
       )
     )
@@ -214,5 +241,5 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
     }
   }
   onProgress?.('renderAndVerify', 1)
-  return { output, project, film, plan, quality, director, catalog, skipped: catalog.skipped ?? [] }
+  return { output, cover, project, film, plan, quality, director, catalog, skipped: catalog.skipped ?? [] }
 }

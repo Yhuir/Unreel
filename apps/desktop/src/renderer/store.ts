@@ -102,8 +102,9 @@ export function clock(seconds: number) {
   return [Math.floor(seconds / 60), Math.floor(seconds % 60)].map((n) => String(n).padStart(2, '0')).join(':')
 }
 export const grades = [
-  ['natural-film', 'Natural Film', '通透胶片'],
-  ['warm-nostalgia', 'Warm Nostalgia', '暖调日光'],
+  ['south-sun', 'South Sun', '南欧暖阳'],
+  ['warm-caramel', 'Warm Caramel', '暖焦糖'],
+  ['moody-film', 'Moody Film', '暗调胶片'],
   ['crisp-urban', 'Crisp Urban', '清爽纪实'],
 ] as const
 export const music = [

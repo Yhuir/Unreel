@@ -16,11 +16,13 @@ export function media(
   signal?: AbortSignal,
   input?: Buffer,
   onChunk?: (data: Buffer) => void,
+  cwd?: string,
 ) {
   signal?.throwIfAborted()
   return new Promise<{ data: Buffer; log: string }>((resolve, reject) => {
     const child = spawn(command, ['-hide_banner', ...args], {
       windowsHide: true,
+      cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     const buffers: Buffer[] = []

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { DirectorSchema, EditPlanSchema, RenderOptionsSchema } from './contracts.js'
+import { CoverSpecSchema, DirectorSchema, EditPlanSchema, RenderOptionsSchema } from './contracts.js'
 import { runPipeline } from './pipeline.js'
+import { loadState, saveState } from './scanner.js'
+import { renderCover, selectCoverSpec } from './cover.js'
 import { selectDirector } from './provider.js'
 
 async function main() {
@@ -17,14 +19,38 @@ async function main() {
       grade: { type: 'string' },
       music: { type: 'string' },
       resolution: { type: 'string' },
+      cover: { type: 'string' },
+      layout: { type: 'string' },
+      subtitle: { type: 'string' },
+      eyebrow: { type: 'string' },
       'contact-sheet': { type: 'string' },
       software: { type: 'boolean' },
       help: { type: 'boolean' },
     },
   })
+  if (!values.help && positionals[0] === 'cover' && positionals.length === 2 && values.cover) {
+    const project = positionals[1]!
+    const state = await loadState(project)
+    if (!state?.plan) throw new Error('Missing edit plan')
+    const initial = state.cover ?? state.plan.cover ?? selectCoverSpec(state.plan, state.catalog)
+    const spec = CoverSpecSchema.parse({
+      ...initial,
+      title: values.title ?? initial.title,
+      subtitle: values.subtitle ?? initial.subtitle,
+      eyebrow: values.eyebrow ?? initial.eyebrow,
+      layout: values.layout ?? initial.layout,
+    })
+    await renderCover(state.plan, state.catalog, spec, values.cover, { filmRoot: state.filmRoot })
+    await saveState(project, { ...state, cover: spec, plan: { ...state.plan, cover: spec } })
+    console.log(values.cover)
+    return
+  }
   if (values.help || positionals[0] !== 'render' || positionals.length !== 2 || !values.out) {
     console.log(
-      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music shoreline|postcards] [--grade natural-film|warm-nostalgia|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--software]',
+      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music shoreline|postcards] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--software]',
+    )
+    console.log(
+      'unreel cover <project> --cover FILE.jpg [--title NAME] [--subtitle TEXT] [--eyebrow TEXT] [--layout editorial-center|handwritten-asym]',
     )
     if (!values.help) process.exitCode = 2
     return
@@ -39,6 +65,7 @@ async function main() {
     ...RenderOptionsSchema.parse({
       out: values.out,
       resolution: values.resolution,
+      cover: values.cover === 'auto' ? true : values.cover,
       contactSheet: values['contact-sheet'],
       hardware: !values.software,
     }),
@@ -63,6 +90,7 @@ async function main() {
         director,
         skipped: result.skipped,
         quality: result.quality,
+        cover: result.cover,
       },
       null,
       2,

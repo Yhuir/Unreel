@@ -50,7 +50,7 @@ const example: CloudRequest = {
   idempotencyKey: 'example',
   durationSec: 50,
   stylePackId: 'cinematic-memories',
-  gradeId: 'natural-film',
+  gradeId: 'south-sun',
   musicTrackId: 'postcards',
   aspectRatio: '16:9',
   targetFps: 30,
@@ -238,6 +238,26 @@ it('normalizes email, grants once, checks credentials and rejects expired or for
   })
   expect((await db.select().from(users))[0]!.passwordHash).not.toContain(auth.password)
 })
+it.each([
+  ['natural-film', 'south-sun'],
+  ['warm-nostalgia', 'warm-caramel'],
+  ['south-sun', 'south-sun'],
+  ['warm-caramel', 'warm-caramel'],
+  ['moody-film', 'moody-film'],
+  ['crisp-urban', 'crisp-urban'],
+])('directs with the canonical grade but returns %s to the paying client', async (gradeId, expected) => {
+  const { token } = await register()
+  const response = await post('ai/direct', { ...example, gradeId }, bearer(token))
+  expect(response.status).toBe(200)
+  expect(upstream).toHaveLength(1)
+  const prompt = JSON.parse(upstream[0]!.body).messages[0].content[0].text as string
+  expect(prompt).toContain(`"gradeId":"${expected}"`)
+  expect(await response.json()).toMatchObject({ plan: { gradeId }, credits: 0 })
+  expect((await logs()).map((l) => [l.type, l.delta, l.balanceAfter])).toEqual([
+    ['grant', 10, 10],
+    ['charge', -10, 0],
+  ])
+})
 it('allows exactly two of ten simultaneous short plans from 25 credits and reconciles every entry', async () => {
   const { user, token } = await register()
   await db.transaction(async (tx) => {
@@ -321,6 +341,8 @@ it('rejects paths, GPS, tier mismatch, invalid or excessive images and oversized
     { path: '/private/movie.mov' },
     { title: 'C:\\Users\\file' },
     { title: '/private/movie.mov' },
+    { musicTrackId: 'not-in-library' },
+    { musicTrackId: '../postcards' },
     { clips: [{ ...example.clips[0], path: '/private' }, example.clips[1]] },
     { clips: example.clips.map((c) => ({ ...c, gps: [1, 2] })) },
     { clips: example.clips.map((c) => ({ ...c, id: '/private/' + c.id })) },

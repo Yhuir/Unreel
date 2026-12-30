@@ -1,8 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import { lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import sharp from 'sharp'
 import { writePoster } from './poster'
 import {
+  gradePreview,
+  gradeIds,
+  renderCover,
+  selectCoverSpec,
+  loadState,
+  type CoverSpec,
   compileToOpenFilm,
   cutsFor,
   posterFrame,
@@ -15,7 +22,7 @@ import {
   type MediaCatalog,
 } from '@unreel/core'
 import { inside } from '../main/media-protocol'
-import type { Clip, Progress, WorkerMessage, WorkerRequest, Reply } from '../shared/contracts'
+import type { Library, Clip, Progress, WorkerMessage, WorkerRequest, Reply } from '../shared/contracts'
 import { controller } from './controller'
 import { revise } from './edits'
 
@@ -26,6 +33,8 @@ type Session = {
   catalog: MediaCatalog
   plan?: EditPlan
   output?: string
+  filmRoot?: string
+  cover?: CoverSpec
 }
 let current: Session | undefined
 const send = (message: WorkerMessage) => process.parentPort.postMessage(message)
@@ -108,10 +117,33 @@ const listen = controller(async (job, cache, signal) => {
         send({ type: 'thumbnail', clip, done: posters.size, total })
       },
     })
+    const looks: Library['looks'] = {}
+    const sample = catalog.assets.find((a) => a.mark !== 'exclude' && posters.has(a.id))
+    if (sample) {
+      const { data, info } = await sharp(poster(sample))
+        .resize(420, 280, { fit: 'cover' })
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+      for (const grade of gradeIds) {
+        signal.throwIfAborted()
+        const rgb = await gradePreview(sample, grade, data)
+        const path = join(project, grade + '.webp')
+        const temp = join(project, randomUUID() + '.webp')
+        try {
+          await sharp(rgb, { raw: info }).webp({ quality: 88 }).toFile(temp)
+          await rename(temp, path)
+        } finally {
+          await rm(temp, { force: true })
+        }
+        looks[grade] = grant(path)
+      }
+    }
     current = { catalog, project, root, sources }
     return {
       type: 'library',
       library: {
+        looks,
         clips: catalog.assets.map((a) => posters.get(a.id)!),
         skipped: catalog.skipped?.length ?? 0,
         name: basename(root),
@@ -128,14 +160,17 @@ const listen = controller(async (job, cache, signal) => {
     }
     const invalid =
       job.mark === 'exclude' || (job.mark === 'must_keep' && !plan?.shots.some((s) => s.clipId === job.id))
-    const next = invalid ? undefined : plan
+    const next: Session = invalid
+      ? { project, root, sources, catalog: updated }
+      : { ...current, catalog: updated }
     await saveState(project, {
       version: 1,
       catalog: updated,
-      plan: next,
-      output: next ? current.output : undefined,
+      plan: next.plan,
+      cover: next.cover,
+      output: next.output,
     })
-    current = { ...current, catalog: updated, plan: next }
+    current = next
     return { type: 'ok' }
   }
   const preview = join(project, randomUUID() + '.mp4')
@@ -152,15 +187,19 @@ const listen = controller(async (job, cache, signal) => {
       sources: catalog.assets.map((a) => a.path),
       onProgress: progress,
     })
-    current = { ...current, catalog: result.catalog, plan: result.plan, output: preview }
+    current = {
+      ...current,
+      catalog: result.catalog,
+      plan: result.plan,
+      cover: result.plan.cover,
+      filmRoot: result.film.root,
+      output: preview,
+    }
     return view(result.plan, result.catalog, preview)
   }
   if (!plan) throw new Error('No film')
-  const editing = job.type === 'edit'
-  const next = editing ? revise(plan, catalog, job.change) : plan
-  const resolution = editing ? '1080p' : job.resolution
-  const out = editing ? preview : job.out
-  if (!editing) {
+  if (job.type === 'export' || job.type === 'coverExport') {
+    const out = job.out
     const dest = join(await realpath(dirname(out)), basename(out))
     const key = (file: string) => file.normalize('NFC').toLowerCase()
     const target = await lstat(dest).catch((error: NodeJS.ErrnoException) => {
@@ -176,6 +215,33 @@ const listen = controller(async (job, cache, signal) => {
     )
       throw new Error('Refusing to replace an input video')
   }
+  if (job.type === 'coverPreview' || job.type === 'coverExport') {
+    const spec = job.spec ?? current.cover ?? plan.cover ?? selectCoverSpec(plan, catalog)
+    const out = job.type === 'coverExport' ? job.out : join(project, randomUUID() + '.jpg')
+    try {
+      await renderCover(plan, catalog, spec, out, { signal, filmRoot: current.filmRoot })
+      signal.throwIfAborted()
+      const saved = await loadState(project)
+      await saveState(project, { ...saved, version: 1, catalog, plan, cover: spec, output: current.output })
+      current.cover = spec
+      return job.type === 'coverPreview' ? { type: 'cover', spec, url: grant(out) } : { type: 'ok' }
+    } catch (error) {
+      if (job.type === 'coverPreview') await rm(out, { force: true })
+      throw error
+    }
+  }
+  const sidecar = job.type === 'export' && job.withCover ? job.out.slice(0, -4) + '.cover.jpg' : undefined
+  if (sidecar) {
+    const exists = await lstat(sidecar).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    if (exists) throw new Error('Cover already exists')
+  }
+  const editing = job.type === 'edit'
+  const next = editing ? revise(plan, catalog, job.change) : plan
+  const resolution = editing ? '1080p' : job.resolution
+  const out = editing ? preview : job.out
   progress('compile')
   const film = await compileToOpenFilm(catalog, next, { project, resolution, signal })
   try {
@@ -185,9 +251,24 @@ const listen = controller(async (job, cache, signal) => {
       { out, resolution },
       { signal, onProgress: (done, total) => progress('renderAndVerify', (done / total) * 0.95) },
     )
+    if (sidecar)
+      await renderCover(
+        plan,
+        catalog,
+        current.cover ?? plan.cover ?? selectCoverSpec(plan, catalog),
+        sidecar,
+        { signal, filmRoot: film.root },
+      )
     if (!editing) return { type: 'ok' }
-    await saveState(project, { version: 1, plan: next, catalog, output: preview, quality })
-    current = { ...current, plan: next, output: preview }
+    await saveState(project, {
+      version: 1,
+      plan: next,
+      cover: current.cover,
+      catalog,
+      output: preview,
+      quality,
+    })
+    current = { ...current, plan: next, filmRoot: undefined, output: preview }
     return view(next, catalog, preview)
   } finally {
     await rm(film.root, { recursive: true, force: true })

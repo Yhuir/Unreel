@@ -36,7 +36,7 @@ Unreel/
 │       │   ├── style-pack.ts       # Cinematic Memories 风格包加载器
 │       │   └── cli.ts              # 命令行真片生成与质检入口
 │       └── assets/
-│           └── cinematic-memories/ # 3 套自然 .cube LUT + 3 个极克制 HTML 标题模板 + 标拍测试音乐
+│           └── cinematic-memories/ # 4 套 33³ 电影色盘 + 3 个极克制 HTML 标题模板 + 标拍测试音乐
 ├── apps/
 │   ├── desktop/                    # Electron 三进程壳 + React 19 极简 3 页消费级客户端
 │   └── api/                        # Hono + Drizzle + PostgreSQL 极简统一账号、2 表积分账本与 AI 代理网关
@@ -63,8 +63,9 @@ export const EditShotSchema = z.object({
 
 export const EditPlanSchema = z.object({
   stylePackId: z.string().default('cinematic-memories'),
-  gradeId: z.enum(['natural-film', 'warm-nostalgia', 'crisp-urban']).default('natural-film'),
-  musicTrackId: z.string(),
+  gradeId: GradeIdSchema.default('south-sun'),
+  musicTrackId: TrackIdSchema,
+  cover: CoverSpecSchema.optional(),
   aspectRatio: z.enum(['16:9', '9:16']),
   targetFps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]),
   shots: z.array(EditShotSchema).min(2),
@@ -87,7 +88,7 @@ export const EditPlanSchema = z.object({
    - 强制校验输出满足 `EditPlanSchema`：所有 `inSec`/`outSec` 严格在素材合法范围内、所有 `must_keep` 必在成片中、仅 `fps >= 50` 素材允许 `speed < 1`、切点自动吸附至音乐重拍（±40ms）。
 3. **Step 3 · `compileToOpenFilm()`（确定性编译 `film.html`）**：
    - 生成符合 OpenFilm 规范的 `film.html`：
-     - 视频轨按时间首尾精确衔接（共享切点避免小数帧重叠），自动处理手机 HDR → Rec.709 色彩还原与选定 `.cube` LUT 调色；
+     - 视频轨按时间首尾精确衔接（共享切点避免小数帧重叠），先将 HDR/Log 转为 Rec.709，再应用共享的逐镜校正和色盘 LUT；
      - 标题轨挂载受控极简 HTML 页面（`window.film = { frame(t) }`，纯 GPU `transform/opacity` 弹簧缓动，严禁全屏 `backdrop-filter` 防 4K 掉速/OOM）；
      - 音频轨自动保留实拍适度环境音（切点微淡入淡出 20ms 防爆音），叠加已标拍音乐并启用自动语音闪避（`duck: 12`），最后执行 `-14 LUFS` 响度标准化。
 4. **Step 4 · `renderAndVerify()`（硬件导出 + 硬质检）**：

@@ -4,14 +4,46 @@ const id = z.string().min(1).max(128)
 const seconds = z.number().nonnegative()
 const positive = z.number().positive()
 const int = z.number().int().positive()
-const grade = z.enum(['natural-film', 'warm-nostalgia', 'crisp-urban'])
+export const gradeIds = ['south-sun', 'warm-caramel', 'moody-film', 'crisp-urban'] as const
+export const GradeIdSchema = z.preprocess(
+  (value) => (value === 'natural-film' ? 'south-sun' : value === 'warm-nostalgia' ? 'warm-caramel' : value),
+  z.enum(gradeIds),
+)
+export type GradeId = z.infer<typeof GradeIdSchema>
 const template = z.enum(['minimal-opening', 'date-stamp', 'ending-card'])
 const aspect = z.enum(['16:9', '9:16'])
 const fps = z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)])
-const trackId = z.enum(['shoreline', 'postcards'])
+export const TrackIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
 const unit = z.number().min(0).max(1)
 const span = z.tuple([seconds, seconds])
 
+export const TitleCardSchema = z.strictObject({
+  templateId: template,
+  primaryText: z.string().trim().min(1).max(28),
+  secondaryText: z.string().max(36).optional(),
+})
+
+const byte = z.number().min(0).max(255)
+export const ColorStatsSchema = z.object({
+  yLow: byte,
+  yAvg: byte,
+  yHigh: byte,
+  satAvg: byte,
+  uAvg: byte,
+  vAvg: byte,
+})
+export type ColorStats = z.infer<typeof ColorStatsSchema>
+export const CoverLayoutSchema = z.enum(['editorial-center', 'handwritten-asym'])
+export const CoverFrameSchema = z.strictObject({ clipId: id, atSec: seconds })
+export const CoverSpecSchema = z.strictObject({
+  frames: z.tuple([CoverFrameSchema, CoverFrameSchema, CoverFrameSchema]),
+  title: z.string().max(48),
+  subtitle: z.string().max(64).optional(),
+  eyebrow: z.string().max(32).optional(),
+  layout: CoverLayoutSchema,
+  gradeId: GradeIdSchema.optional(),
+})
+export type CoverSpec = z.infer<typeof CoverSpecSchema>
 export const MediaAssetSchema = z.object({
   id,
   path: z.string().min(1),
@@ -24,10 +56,13 @@ export const MediaAssetSchema = z.object({
   fps: positive,
   hasAudio: z.boolean(),
   transfer: z.string(),
+  matrix: z.string().optional(),
   hdr: z.enum(['SDR', 'HLG', 'PQ', 'Log']),
   mark: z.enum(['auto', 'must_keep', 'exclude']).default('auto'),
   thumbnail: z.string(),
   fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+  colorStats: ColorStatsSchema.optional(),
+  windRatio: unit.optional(),
   brightness: unit,
   sharpness: unit,
   exposure: unit,
@@ -50,11 +85,11 @@ export type MediaCatalog = z.infer<typeof MediaCatalogSchema>
 
 export const StylePackSchema = z.object({
   id: z.literal('cinematic-memories'),
-  grades: z.array(grade),
+  grades: z.array(GradeIdSchema),
   templates: z.array(template),
   tracks: z.array(
     z.object({
-      id: trackId,
+      id: TrackIdSchema,
       durationSec: positive,
       beatsSec: z.array(seconds).min(2),
       sections: z.object({ intro: seconds, build: seconds, climax: seconds, outro: seconds }),
@@ -77,18 +112,13 @@ export const EditShotSchema = z
 export type EditShot = z.infer<typeof EditShotSchema>
 export const EditPlanSchema = z.strictObject({
   stylePackId: z.literal('cinematic-memories').default('cinematic-memories'),
-  gradeId: grade.default('natural-film'),
-  musicTrackId: trackId,
+  gradeId: GradeIdSchema.default('south-sun'),
+  musicTrackId: TrackIdSchema,
   aspectRatio: aspect,
   targetFps: fps,
   shots: z.array(EditShotSchema).min(2),
-  title: z
-    .strictObject({
-      templateId: template,
-      primaryText: z.string().trim().min(1).max(28),
-      secondaryText: z.string().max(36).optional(),
-    })
-    .optional(),
+  title: TitleCardSchema.optional(),
+  cover: CoverSpecSchema.optional(),
 })
 export type EditPlan = z.infer<typeof EditPlanSchema>
 
@@ -96,6 +126,7 @@ export const RenderOptionsSchema = z.object({
   out: z.string().regex(/\.mp4$/i),
   resolution: z.enum(['1080p', '4k']).default('1080p'),
   hardware: z.boolean().default(true),
+  cover: z.union([z.boolean(), z.string().regex(/\.jpe?g$/i)]).optional(),
   contactSheet: z
     .string()
     .regex(/\.png$/i)
@@ -115,6 +146,7 @@ export const MeasurementsSchema = z
     lufs: z.number().min(-16).max(-12),
     peakDbtp: z.number().max(-1),
     blackFrames: z.literal(0),
+    colorSpread: z.object({ y: byte, u: byte, v: byte, samples: int }).optional(),
   })
   .refine((r) => Math.abs(r.videoSec - r.audioSec) <= 0.25, 'A/V duration mismatch')
 export const QualityReportSchema = MeasurementsSchema.safeExtend({
@@ -129,6 +161,7 @@ export const UnreelProjectStateSchema = z.object({
   catalog: MediaCatalogSchema,
   director: DirectorSchema.optional(),
   plan: EditPlanSchema.optional(),
+  cover: CoverSpecSchema.optional(),
   output: z.string().optional(),
   filmRoot: z.string().optional(),
   quality: QualityReportSchema.optional(),
@@ -171,8 +204,8 @@ export const CloudRequestSchema = z
     idempotencyKey: publicId,
     tier: z.enum(['short', 'standard', 'long']),
     stylePackId: z.literal('cinematic-memories'),
-    gradeId: grade,
-    musicTrackId: trackId,
+    gradeId: GradeIdSchema,
+    musicTrackId: TrackIdSchema,
     aspectRatio: aspect,
     targetFps: fps,
     durationSec: positive,

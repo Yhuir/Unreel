@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, cp, copyFile, access } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import sharp from 'sharp'
+import { assetRoot, cinematicMemories } from '@unreel/core'
 import { createRequire } from 'node:module'
 import { path as ffmpeg } from '@seankit/ffmpeg'
 import { path as ffprobe } from '@seankit/ffprobe'
@@ -48,4 +49,5 @@ for (const name of [
 ]) {
   await copyFile(join('node_modules', name, 'LICENSE'), join(licenses, name.replace('/', '-') + '-LICENSE'))
 }
-await access(join(dirname(require.resolve('@unreel/core')), '../assets/cinematic-memories/shoreline.wav'))
+for (const grade of cinematicMemories.grades) await access(join(assetRoot, grade + '.cube'))
+for (const track of cinematicMemories.tracks) await access(join(assetRoot, track.id + '.wav'))

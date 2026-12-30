@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { CloudRequestSchema, prepareCloudDirector } from '@unreel/core'
+import { cinematicMemories, CloudRequestSchema, prepareCloudDirector } from '@unreel/core'
 import { authenticate, credentials, issueToken, login, publicFields, register, verifyMac } from './auth.js'
 import { ApiError, packs, postCredit } from './credits.js'
 import { creditLogs, users, type Database } from './db/schema.js'
@@ -104,7 +104,16 @@ export function createApp(db: Database, env: NodeJS.ProcessEnv, timeoutMs = 6000
   })
   app.post('/v1/ai/direct', async (c) => {
     const userId = authenticate(c.req.header('Authorization'), secret)
-    const input = parse((await readBody(c.req.raw, directorLimit)).toString(), CloudRequestSchema)
+    // Old clients validate the returned plan against their local palette names.
+    const raw = parse(
+      (await readBody(c.req.raw, directorLimit)).toString(),
+      z.looseObject({ gradeId: z.string() }),
+    )
+    const parsed = CloudRequestSchema.safeParse(raw)
+    if (!parsed.success) throw new ApiError(400, 'invalid_request')
+    const input = parsed.data
+    if (!cinematicMemories.tracks.some((track) => track.id === input.musicTrackId))
+      throw new ApiError(400, 'invalid_request')
     let directCloudRequest: ReturnType<typeof prepareCloudDirector>
     try {
       directCloudRequest = prepareCloudDirector(env)
@@ -118,7 +127,7 @@ export function createApp(db: Database, env: NodeJS.ProcessEnv, timeoutMs = 6000
     try {
       const plan = await directCloudRequest(input, signal)
       signal.throwIfAborted()
-      return c.json({ plan, credits })
+      return c.json({ plan: { ...plan, gradeId: raw.gradeId }, credits })
     } catch {
       const timedOut = timeout.aborted
       await postCredit(db, userId, { type: 'refund', key })

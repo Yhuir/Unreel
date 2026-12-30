@@ -17,14 +17,21 @@ export function bind(
   let output: string | undefined
   let posters: string[] = []
   let film: string | undefined
+  let cover: string | undefined
+  function retireCover() {
+    if (cover) media.retire(cover)
+    cover = undefined
+  }
   let busy = false
   let closing = false
   let deadline: NodeJS.Timeout | undefined
   let cancelled = false
   function settle(reply: Reply) {
+    if (reply.type === 'cover' || reply.type === 'film' || reply.type === 'library') retireCover()
+    if (reply.type === 'cover') cover = reply.url
     if (reply.type === 'library') {
       if (film) media.retire(film)
-      posters = reply.library.clips.map((c) => c.poster)
+      posters = [...reply.library.clips.map((c) => c.poster), ...Object.values(reply.library.looks ?? {})]
       film = undefined
       output = undefined
     }
@@ -38,13 +45,14 @@ export function bind(
       reply.type === 'cancelled' ||
       reply.type === 'error'
     )
-      media.retain(new Set(film ? [...posters, film] : posters))
+      media.retain(new Set([...posters, ...(film ? [film] : []), ...(cover ? [cover] : [])]))
     void media.sweep()
     pending?.(reply)
     pending = undefined
   }
   function reset(message: string) {
     posters = []
+    cover = undefined
     film = undefined
     output = undefined
     media.clear()
@@ -139,6 +147,19 @@ export function bind(
         }
         case 'generate':
           return await run({ ...request, ...(await settings.connection()) })
+        case 'coverClose':
+          retireCover()
+          await media.sweep()
+          return { type: 'ok' }
+        case 'coverExport': {
+          const result = await dialog.showSaveDialog(window, {
+            defaultPath: 'Unreel.cover.jpg',
+            filters: [{ name: 'JPEG', extensions: ['jpg', 'jpeg'] }],
+          })
+          if (result.canceled || !result.filePath) return { type: 'cancelled' }
+          if (!/\.jpe?g$/i.test(result.filePath)) return { type: 'error', message: '请使用 JPG 扩展名。' }
+          return await run({ ...request, out: result.filePath })
+        }
         case 'export': {
           const result = await dialog.showSaveDialog(window, {
             defaultPath: 'Unreel.mp4',
@@ -160,6 +181,7 @@ export function bind(
           const reply = await run(request)
           if (reply.type === 'ok') {
             media.clear()
+            cover = undefined
             posters = []
             film = undefined
             output = undefined

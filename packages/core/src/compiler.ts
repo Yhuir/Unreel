@@ -1,9 +1,10 @@
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
-import { type EditPlan, type MediaCatalog, type MediaAsset } from './contracts.js'
+import { type EditPlan, type MediaCatalog } from './contracts.js'
 import { assetRoot, cinematicMemories } from './style-pack.js'
 import { validatePlan } from './provider.js'
-import { copyTransforms, cameraShake, bindSource } from './openfilm-adapter.js'
+import { stageGrades } from './color-match.js'
+import { cameraShake, bindSource } from './openfilm-adapter.js'
 
 const fixed = (n: number) => Number(n.toFixed(9))
 const escapeText = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -54,14 +55,6 @@ function music(duration: number, trackId: EditPlan['musicTrackId']) {
   return segments.join('\n')
 }
 
-async function inputTransform(asset: MediaAsset, looks: string) {
-  if (asset.hdr === 'SDR') return ''
-  const profile = asset.hdr === 'HLG' ? 'hlg' : asset.hdr === 'PQ' ? 'pq' : 'apple-log'
-  if (asset.hdr === 'Log' && !/apple[ -]?log/i.test(asset.transfer))
-    throw new Error('Unknown Log profile. Convert source to Rec.709 first.')
-  await copyTransforms(looks, profile)
-  return `url(looks/in-${profile}.ctf) url(looks/out-rec709.ctf) `
-}
 export interface CompiledFilm {
   root: string
   files: string[]
@@ -69,6 +62,7 @@ export interface CompiledFilm {
   height: number
   fps: number
   frames: number
+  sampleFrames?: number[]
 }
 export async function compileToOpenFilm(
   catalog: MediaCatalog,
@@ -91,8 +85,11 @@ export async function compileToOpenFilm(
     await writeFile(join(root, '.unreel-build'), 'building')
     await mkdir(looks)
     await mkdir(join(root, 'assets'))
-    const lut = plan.gradeId + '.cube'
-    await copyFile(join(assetRoot, lut), join(looks, lut))
+    const styles = await stageGrades(
+      cuts.map((c) => c.asset),
+      plan.gradeId,
+      looks,
+    )
     await copyFile(
       join(assetRoot, plan.musicTrackId + '.wav'),
       join(root, 'assets', plan.musicTrackId + '.wav'),
@@ -110,11 +107,11 @@ export async function compileToOpenFilm(
       const src = 'assets/shot-' + i + ext
       await bindSource(root, src, asset.path)
       files.push(asset.path)
-      const chain = await inputTransform(asset, looks)
+      const chain = styles.get(asset.id)!
       const shake = asset.motion > 0.4 ? await cameraShake(asset.path, from, to, signal) : 0
       const steady = shake > 0.008 ? '--of-stabilize: 28; ' : ''
       video.push(
-        `<video data-openfilm-frame-cut="${plan.targetFps}" id="v${i}" at="${fixed(start)}" src="${src}#t=${fixed(from)},${fixed(to)}" speed="${speed}" muted style="object-fit: cover; ${steady}--of-lut: ${chain}url(looks/${lut})"></video>`,
+        `<video data-openfilm-frame-cut="${plan.targetFps}" id="v${i}" at="${fixed(start)}" src="${src}#t=${fixed(from)},${fixed(to)}" speed="${speed}" muted style="object-fit: cover; ${steady}--of-lut: ${chain}"></video>`,
       )
       // Detached audio: the picture never fades to black. Alternate lanes for a short J-cut.
       if (asset.hasAudio) {
@@ -174,7 +171,15 @@ ${tracks
   .join('\n')}
 </body></html>`
     await writeFile(join(root, 'film.html'), html, { signal })
-    return { root, files, width, height, fps: plan.targetFps, frames: Math.round(duration * plan.targetFps) }
+    return {
+      root,
+      files,
+      width,
+      height,
+      sampleFrames: cuts.map((c) => Math.floor(((c.start + c.end) * plan.targetFps) / 2)),
+      fps: plan.targetFps,
+      frames: Math.round(duration * plan.targetFps),
+    }
   } catch (error) {
     await rm(root, { recursive: true, force: true })
     throw error

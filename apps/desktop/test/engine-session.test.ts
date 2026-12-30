@@ -1,33 +1,46 @@
 import { EventEmitter, once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { compileToOpenFilm, cutsFor, runPipeline, scanDirectory } from '@unreel/core'
+import {
+  CoverSpecSchema,
+  loadState,
+  renderCover,
+  renderAndVerify,
+  compileToOpenFilm,
+  cutsFor,
+  runPipeline,
+  scanDirectory,
+} from '@unreel/core'
 import { catalog, plan } from '../../../packages/core/test/fixtures'
 import type { Job, WorkerMessage } from '../src/shared/contracts'
 
 vi.mock('@unreel/core', async (original) => ({
   ...(await original<typeof import('@unreel/core')>()),
+  renderCover: vi.fn(),
+  renderAndVerify: vi.fn(),
   compileToOpenFilm: vi.fn(),
   cutsFor: vi.fn(() => [{ start: 0 }, { start: 2 }]),
   runPipeline: vi.fn(),
   scanDirectory: vi.fn(),
 }))
 it('uses the pipeline rescan in the returned cuts and the next edit', async () => {
-  const cache = await mkdtemp(join(tmpdir(), 'engine-cache-'))
+  const cache = await realpath(await mkdtemp(join(tmpdir(), 'engine-cache-')))
   const source = await mkdtemp(join(tmpdir(), 'engine-source-'))
   const updated = {
     ...catalog,
     assets: catalog.assets.map((a) => ({ ...a, size: a.size + 10, mtimeMs: 99 })),
   }
   vi.mocked(scanDirectory).mockResolvedValue(catalog)
-  vi.mocked(runPipeline).mockResolvedValue({ catalog: updated, plan } as Awaited<
+  vi.mocked(runPipeline).mockResolvedValue({ catalog: updated, plan, film: { root: cache } } as Awaited<
     ReturnType<typeof runPipeline>
   >)
   vi.mocked(compileToOpenFilm).mockRejectedValue(new Error('stop before rendering'))
+  const messages: WorkerMessage[] = []
   const port = Object.assign(new EventEmitter(), {
     postMessage: (message: WorkerMessage) => {
+      messages.push(message)
       if (message.type === 'result') port.emit('done', message.reply)
     },
   })
@@ -46,14 +59,44 @@ it('uses the pipeline rescan in the returned cuts and the next edit', async () =
         type: 'generate',
         director: 'local',
         env: {},
-        options: { durationSec: 50, gradeId: 'natural-film', musicTrackId: 'postcards', titleCard: null },
+        options: { durationSec: 50, gradeId: 'south-sun', musicTrackId: 'postcards', titleCard: null },
       }),
     ).toMatchObject({ type: 'film' })
     expect(vi.mocked(cutsFor).mock.lastCall?.[1]).toBe(updated)
+    const spec = CoverSpecSchema.parse({
+      frames: ['a', 'b', 'a'].map((clipId, i) => ({ clipId, atSec: i })),
+      layout: 'editorial-center',
+      title: '桂林',
+    })
+    messages.length = 0
+    expect(await run({ type: 'coverPreview', spec })).toMatchObject({
+      type: 'cover',
+      spec,
+      url: expect.stringMatching(/^unreel-media:/),
+    })
+    expect(messages.map((e) => e.type)).toEqual(['grant', 'result'])
+    expect(await run({ type: 'coverExport', out: join(source, 'cover.jpg'), spec })).toEqual({ type: 'ok' })
+    expect(await run({ type: 'coverExport', out: join(cache, 'forbidden.jpg'), spec })).toMatchObject({
+      type: 'error',
+    })
+    expect(renderCover).toHaveBeenCalledTimes(2)
+    expect(compileToOpenFilm).not.toHaveBeenCalled()
+    expect(renderAndVerify).not.toHaveBeenCalled()
+    expect(runPipeline).toHaveBeenCalledTimes(1)
     expect(await run({ type: 'edit', change: { kind: 'title', title: null } })).toMatchObject({
       type: 'error',
     })
     expect(vi.mocked(compileToOpenFilm).mock.lastCall?.[0]).toBe(updated)
+    const project = vi.mocked(runPipeline).mock.lastCall![1]!.project!
+    expect(await loadState(project)).toMatchObject({ cover: spec, output: expect.stringMatching(/\.mp4$/) })
+    expect(await run({ type: 'mark', id: 'b', mark: 'exclude' })).toEqual({ type: 'ok' })
+    const saved = await loadState(project)
+    expect(saved?.catalog.assets[1]?.mark).toBe('exclude')
+    expect(saved?.plan).toBeUndefined()
+    expect(saved?.cover).toBeUndefined()
+    expect(saved?.output).toBeUndefined()
+    expect(await run({ type: 'coverPreview' })).toMatchObject({ type: 'error' })
+    expect(renderCover).toHaveBeenCalledTimes(2)
   } finally {
     if (parent) Object.defineProperty(process, 'parentPort', parent)
     else Reflect.deleteProperty(process, 'parentPort')

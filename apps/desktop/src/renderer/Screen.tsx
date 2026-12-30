@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Download,
+  Images,
   FolderOpen,
   Maximize,
   Music2,
@@ -13,7 +14,7 @@ import {
   Type,
 } from 'lucide-react'
 import type { Change, Film } from '../shared/contracts'
-import { Modal } from './Dialogs'
+import { CoverDialog, Modal } from './Dialogs'
 import { TitleFields, titleCard } from './Direct'
 import { connectPlayer, toggle } from './playback'
 import { grades, music, perform, send, update, useProject } from './store'
@@ -25,11 +26,12 @@ export function Screen({ film }: { film: Film }) {
   const seek = useRef<HTMLInputElement>(null)
   const time = useRef<HTMLSpanElement>(null)
   const strip = useRef<HTMLDivElement>(null)
-  const [panel, open] = useState<'title' | 'export' | 'shot' | 'alternatives'>()
+  const [panel, open] = useState<'cover' | 'title' | 'export' | 'shot' | 'alternatives'>()
   const [index, select] = useState(0)
   const [draft, write] = useState<NonNullable<typeof plan.title>>(
     plan.title ?? { primaryText: '', templateId: 'minimal-opening' },
   )
+  const [withCover, setWithCover] = useState(false)
   const [paused, pause] = useState(true)
   const shot = plan.shots[index]!
   const clips = new Map(library.clips.map((clip) => [clip.id, clip]))
@@ -93,6 +95,10 @@ export function Screen({ film }: { film: Film }) {
             ))}
           </select>
         </label>
+        <button className="quiet" onClick={() => open('cover')}>
+          <Images />
+          3:4 封面
+        </button>
         <button className="primary" onClick={() => open('export')}>
           <Download />
           导出影片
@@ -180,9 +186,14 @@ export function Screen({ film }: { film: Film }) {
           </div>
         </Modal>
       )}
+      {panel === 'cover' && <CoverDialog close={close} />}
       {panel === 'export' && (
         <Modal name="导出影片" close={close}>
           <p>MP4 · Rec.709</p>
+          <label className="with-cover">
+            <input type="checkbox" checked={withCover} onChange={(e) => setWithCover(e.target.checked)} />
+            同时保存 3:4 封面 JPG
+          </label>
           <div className="actions">
             {(['1080p', '4k'] as const).map((resolution) => (
               <button
@@ -190,7 +201,7 @@ export function Screen({ film }: { film: Film }) {
                 className={resolution === '1080p' ? 'primary' : 'secondary'}
                 onClick={() => {
                   close()
-                  void perform({ type: 'export', resolution })
+                  void perform({ type: 'export', resolution, withCover })
                 }}
               >
                 <Download />

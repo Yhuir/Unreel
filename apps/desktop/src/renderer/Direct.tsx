@@ -68,7 +68,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
     }
   }, [settingsOpen, task])
   const clips = library.clips.filter((c) => c.mark !== 'exclude')
-  const [gradeId, grade] = useState<Options['gradeId']>(film?.plan.gradeId ?? 'natural-film')
+  const [gradeId, grade] = useState<Options['gradeId']>(film?.plan.gradeId ?? 'south-sun')
   const [musicTrackId, track] = useState<Options['musicTrackId']>(film?.plan.musicTrackId ?? 'shoreline')
   const [durationSec, duration] = useState<Options['durationSec']>(50)
   const [card, setCard] = useState<Card>(
@@ -92,15 +92,15 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
         </div>
         <fieldset>
           <legend>画面色调</legend>
-          <div className="three">
-            {grades.map(([id, en, cn], i) => (
+          <div className="looks">
+            {grades.map(([id, en, cn]) => (
               <button
                 key={id}
                 className={'look ' + id}
                 aria-pressed={gradeId === id}
                 onClick={() => grade(id)}
               >
-                <img decoding="async" src={clips[[3, 0, 5][i]! % clips.length]!.poster} alt="" />
+                <img decoding="async" src={library.looks?.[id] ?? clips[0]!.poster} alt="" />
                 <span>
                   <strong>{en}</strong>
                   {cn}

@@ -1,16 +1,17 @@
 import { z } from 'zod'
-import type { CloudConnection, EditPlan } from '@unreel/core'
+import {
+  GradeIdSchema as grade,
+  TrackIdSchema as music,
+  TitleCardSchema,
+  CoverSpecSchema,
+  type CoverSpec,
+  type GradeId,
+  type CloudConnection,
+  type EditPlan,
+} from '@unreel/core'
 
 const id = z.string().min(1).max(128)
-const grade = z.enum(['natural-film', 'warm-nostalgia', 'crisp-urban'])
-const music = z.enum(['shoreline', 'postcards'])
-const title = z
-  .strictObject({
-    templateId: z.enum(['minimal-opening', 'date-stamp', 'ending-card']),
-    primaryText: z.string().trim().min(1).max(28),
-    secondaryText: z.string().max(36).optional(),
-  })
-  .nullable()
+const title = TitleCardSchema.nullable()
 const options = z.strictObject({
   gradeId: grade,
   musicTrackId: music,
@@ -76,7 +77,14 @@ export const command = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('mark'), id, mark }),
   z.strictObject({ type: z.literal('generate'), options }),
   z.strictObject({ type: z.literal('edit'), change }),
-  z.strictObject({ type: z.literal('export'), resolution: z.enum(['1080p', '4k']) }),
+  z.strictObject({ type: z.literal('coverPreview'), spec: CoverSpecSchema.optional() }),
+  z.strictObject({ type: z.literal('coverExport'), spec: CoverSpecSchema }),
+  z.strictObject({ type: z.literal('coverClose') }),
+  z.strictObject({
+    type: z.literal('export'),
+    withCover: z.boolean().optional(),
+    resolution: z.enum(['1080p', '4k']),
+  }),
   z.strictObject({ type: z.literal('cancel') }),
   z.strictObject({ type: z.literal('reveal') }),
   z.strictObject({ type: z.literal('settings') }),
@@ -96,7 +104,12 @@ export type Clip = {
   poster: string
 }
 export type Film = { plan: EditPlan; starts: number[]; url: string }
-export type Library = { clips: Clip[]; skipped: number; name: string }
+export type Library = {
+  looks?: Partial<Record<GradeId, string>>
+  clips: Clip[]
+  skipped: number
+  name: string
+}
 export type Progress = {
   type: 'progress'
   step: 'scan' | 'direct' | 'compile' | 'renderAndVerify'
@@ -110,6 +123,7 @@ export type Update =
 export type Reply =
   | { type: 'library'; library: Library }
   | { type: 'film'; film: Film }
+  | { type: 'cover'; spec: CoverSpec; url: string }
   | { type: 'settings'; settings: Settings }
   | { type: 'size'; bytes: number }
   | { type: 'ok' | 'cancelled' }
@@ -120,7 +134,7 @@ export type Bridge = {
   listen: (callback: (event: Update) => void) => () => void
 }
 export type Job =
-  | Extract<Command, { type: 'mark' | 'edit' | 'clear' | 'size' }>
+  | Extract<Command, { type: 'mark' | 'edit' | 'clear' | 'size' | 'coverPreview' }>
   | { type: 'scan'; sources: string[] }
   | {
       type: 'generate'
@@ -129,7 +143,8 @@ export type Job =
       cloud?: CloudConnection
       env: NodeJS.ProcessEnv
     }
-  | { type: 'export'; out: string; resolution: '1080p' | '4k' }
+  | { type: 'coverExport'; spec: CoverSpec; out: string }
+  | { type: 'export'; out: string; withCover?: boolean; resolution: '1080p' | '4k' }
 export type WorkerRequest = { type: 'run'; job: Job; cache: string } | { type: 'cancel' }
 export type WorkerMessage =
   Update | { type: 'grant'; url: string; file: string } | { type: 'result'; reply: Reply }

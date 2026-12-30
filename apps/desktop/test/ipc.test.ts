@@ -1,3 +1,7 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { CoverSpecSchema } from '@unreel/core'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -29,7 +33,7 @@ function setup() {
     }),
   })
   const quit = vi.fn()
-  const media = new MediaAccess(tmpdir())
+  const media = new MediaAccess(realpathSync(tmpdir()))
   bind(win as unknown as BrowserWindow, tmpdir(), join(tmpdir(), 'unreel-no-such-settings.json'), media, quit)
   const handler = electron.ipcMain.handle.mock.lastCall![1] as (
     event: object,
@@ -95,4 +99,42 @@ it('cancels a failed media grant without forwarding a broken view', async () => 
   finish({ type: 'ok' })
   expect(await pending).toMatchObject({ type: 'error', message: expect.stringContaining('授权') })
   expect(sender.send).toHaveBeenCalledOnce()
+})
+it('replaces and releases only the cover capability and refuses renderer-provided paths', async () => {
+  const { call, worker, finish, media } = setup()
+  const spec = CoverSpecSchema.parse({
+    frames: ['a', 'b', 'c'].map((clipId) => ({ clipId, atSec: 1 })),
+    title: 'Travel',
+    layout: 'editorial-center',
+  })
+  const project = join(realpathSync(tmpdir()), randomBytes(32).toString('hex'))
+  await mkdir(project)
+  const get = (url: string) => media.handle(new Request(url))
+  async function preview() {
+    const file = join(project, randomUUID() + '.jpg')
+    await writeFile(file, 'preview')
+    const url = 'unreel-media://local/' + randomUUID()
+    const pending = call({ type: 'coverPreview', spec })
+    worker.emit('message', { type: 'grant', url, file })
+    finish({ type: 'cover', url, spec })
+    expect(await pending).toMatchObject({ type: 'cover', url })
+    return { url, file }
+  }
+  try {
+    const first = await preview()
+    const second = await preview()
+    expect((await get(first.url)).status).toBe(403)
+    await vi.waitFor(async () => {
+      await expect(readFile(first.file)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+    const response = await get(second.url)
+    expect(response.headers.get('Content-Type')).toBe('image/jpeg')
+    expect(await response.text()).toBe('preview')
+    expect(await call({ type: 'coverExport', out: second.file, spec })).toMatchObject({ type: 'error' })
+    expect(await call({ type: 'coverClose' })).toEqual({ type: 'ok' })
+    expect((await get(second.url)).status).toBe(403)
+    await expect(readFile(second.file)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
 })
