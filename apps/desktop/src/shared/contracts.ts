@@ -11,6 +11,7 @@ import {
   type GradeId,
   type CloudConnection,
   type EditPlan,
+  type MediaAsset,
 } from '@unreel/core'
 
 const id = z.string().min(1).max(128)
@@ -89,7 +90,10 @@ const save = preferences.extend({ key: secret.optional(), clearKey: z.boolean().
 export type Save = z.infer<typeof save>
 const mark = z.enum(['auto', 'must_keep', 'exclude'])
 export const command = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('pick') }),
+  z.strictObject({
+    type: z.literal('pick'),
+    mode: z.enum(['folder', 'files']).optional(),
+  }),
   z.strictObject({ type: z.literal('importMusic') }),
   z.strictObject({ type: z.literal('drop'), paths: z.array(z.string().min(1).max(32768)).min(1).max(5000) }),
   z.strictObject({ type: z.literal('mark'), id, mark }),
@@ -115,6 +119,7 @@ export const command = z.discriminatedUnion('type', [
 export type Command = z.infer<typeof command>
 export type Clip = {
   id: string
+  kind: MediaAsset['kind']
   name: string
   capturedAt: string
   duration: number

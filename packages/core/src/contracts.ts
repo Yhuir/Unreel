@@ -82,9 +82,12 @@ export const TranscriptSchema = z
   .array(TranscriptSegmentSchema)
   .max(2048)
   .refine((rows) => rows.every((row, i) => !i || row.startSec >= rows[i - 1]!.endSec), 'Overlapping speech')
+export const MediaKindSchema = z.enum(['video', 'photo'])
 export const MediaAssetSchema = z.object({
   id,
+  kind: MediaKindSchema.default('video'),
   path: z.string().min(1),
+  normalizedPath: z.string().min(1).optional(),
   size: int,
   mtimeMs: z.number(),
   capturedAt: z.iso.datetime(),
@@ -188,6 +191,7 @@ export const EditShotSchema = z
     slotId: id,
     role: z.enum(['establish', 'hero', 'detail', 'transition', 'breathe', 'ending']).optional(),
     layout: z.enum(['full', 'split-2', 'split-3']).optional(),
+    photoMotion: z.enum(['none', 'zoom-in', 'zoom-out']).optional(),
     companionClipIds: z.array(id).max(2).optional(),
     chapterTitle: ChapterTitleSchema.optional(),
     note: NoteSchema.optional(),
@@ -269,6 +273,7 @@ export const UnreelProjectStateSchema = z.object({
   plan: EditPlanSchema.optional(),
   cover: CoverSpecSchema.optional(),
   output: z.string().optional(),
+  imageOutputs: z.array(MediaAssetSchema.pick({ path: true, size: true, mtimeMs: true })).max(2).optional(),
   filmRoot: z.string().optional(),
   quality: QualityReportSchema.optional(),
 })
@@ -284,6 +289,7 @@ const publicId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const summary = z
   .strictObject({
     id: publicId,
+    kind: MediaKindSchema.optional(),
     durationSec: positive,
     fps: positive,
     mark: z.enum(['auto', 'must_keep']),

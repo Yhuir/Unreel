@@ -12,7 +12,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { directEditPlan, type CloudRequest } from '@unreel/core'
-import { catalog, plan } from '../../../packages/core/test/fixtures.js'
+import { catalog, photoReuseCases, plan } from '../../../packages/core/test/fixtures.js'
 import { SettingsStore } from '../../desktop/src/main/settings.js'
 import { createApp } from '../src/routes.js'
 import { issueToken } from '../src/auth.js'
@@ -98,6 +98,18 @@ const model = createServer(async (req, res) => {
     res.end('broken ' + env.ANTIGRAVITY_API_KEY)
     return
   }
+  if (mode === 'photo-motion' || mode === 'photo-speed') {
+    const result = {
+      ...plan,
+      shots: [
+        { ...plan.shots[0], photoMotion: 'zoom-in', speed: mode === 'photo-speed' ? 1.5 : 1 },
+        plan.shots[1],
+      ],
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }))
+    return
+  }
+  const photoReuse = photoReuseCases.find(({ name }) => name === mode)
   const result = mode.startsWith('music')
     ? musicResult(mode)
     : mode === 'editorial' || mode === 'invalidSplit'
@@ -121,7 +133,7 @@ const model = createServer(async (req, res) => {
           ? { ...plan, shots: plan.shots.map((s) => ({ ...s, outSec: 100 })) }
           : mode === 'echo'
             ? { ...plan, shots: plan.shots.map((s, i) => ({ ...s, slotId: env.ANTIGRAVITY_API_KEY + i })) }
-            : plan
+            : (photoReuse?.edit ?? plan)
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }))
 })
 let api: ReturnType<typeof serve>
@@ -766,4 +778,77 @@ it('returns a valid full-length trim at the last available speech boundary', asy
     expect(shot.outSec).toBe(durationSec)
     expect(shot.outSec - shot.inSec).toBe(2)
   }
+})
+
+it('preserves photo motion for mixed clients, projects legacy plans, and refunds illegal photo speed', async () => {
+  mode = 'photo-motion'
+  const { token, user } = await register()
+  const old = await direct(token, 'photo-legacy')
+  expect(old.status).toBe(200)
+  expect(await old.json()).toEqual({ plan, credits: 0 })
+  await webhook(orders(user.id))
+  const clips = example.clips.map((a, i) =>
+    i === 0 ? { ...a, kind: 'photo', motion: 0, audioActivity: 0, bestSec: 0 } : { ...a, kind: 'video' },
+  )
+  const mixed = await post('ai/direct', { ...example, clips, idempotencyKey: 'photo-modern' }, bearer(token))
+  expect(mixed.status).toBe(200)
+  expect((await mixed.json()).plan.shots[0]).toMatchObject({
+    photoMotion: 'zoom-in',
+    speed: 1,
+  })
+  expect(upstream[1]!.body).toContain('photoMotion')
+  mode = 'photo-speed'
+  const invalid = await post('ai/direct', { ...example, clips, idempotencyKey: 'photo-speed' }, bearer(token))
+  expect(invalid.status).toBe(502)
+  expect(await invalid.json()).toEqual({ error: 'director_failed_refunded' })
+  expect((await logs()).at(-1)?.type).toBe('refund')
+  const exif = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xe1]), jpeg.subarray(2)])
+  const badMetadata = await post(
+    'ai/direct',
+    {
+      ...example,
+      clips,
+      idempotencyKey: 'photo-exif',
+      thumbnails: [exif.toString('base64'), example.thumbnails[1]],
+    },
+    bearer(token),
+  )
+  expect(badMetadata.status).toBe(400)
+  expect(upstream).toHaveLength(3)
+})
+
+it.each(photoReuseCases)('refunds a plan with a repeated photo ($name)', async ({ name, edit }) => {
+  mode = name
+  const { token, user } = await register()
+  const first = example.clips[0]!
+  const videoClips = [...example.clips, { ...first, id: 'c' }].map((a) => ({ ...a, kind: 'video' }))
+  const request = {
+    ...example,
+    allowSplits: true,
+    thumbnails: [...example.thumbnails, example.thumbnails[0]],
+  }
+  const repeated = await post(
+    'ai/direct',
+    {
+      ...request,
+      idempotencyKey: name,
+      clips: [{ ...first, kind: 'photo', motion: 0, audioActivity: 0, bestSec: 0 }, ...videoClips.slice(1)],
+    },
+    bearer(token),
+  )
+  expect(repeated.status).toBe(502)
+  expect(await repeated.json()).toEqual({ error: 'director_failed_refunded' })
+  expect((await logs()).map((row) => [row.type, row.delta])).toEqual([
+    ['grant', user.credits],
+    ['charge', -user.credits],
+    ['refund', user.credits],
+  ])
+  expect((await (await me(token)).json()).user.credits).toBe(user.credits)
+  const video = await post(
+    'ai/direct',
+    { ...request, idempotencyKey: name + '-video', clips: videoClips },
+    bearer(token),
+  )
+  expect(video.status).toBe(200)
+  expect((await video.json()).plan.shots).toEqual(edit.shots)
 })

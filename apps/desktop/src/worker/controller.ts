@@ -29,6 +29,8 @@ function failureMessage(job: Job, error: unknown) {
   if (/Invalid copy slot|Shot too short for copy/.test(detail))
     return '文案与当前分镜不匹配，请检查镜头和文字。'
   if (/must_keep/.test(detail)) return '必留素材不可用，请检查原片或取消标记。'
+  if (/Cached photo is missing|Source changed since scan/.test(detail))
+    return '素材或照片缓存已变更，请重新导入。'
   if (/distinct usable|eligible clips/.test(detail)) return '至少需要两个不同的可用镜头。'
   if (/ffmpeg ENOENT|ffprobe ENOENT/.test(detail)) return '找不到视频工具，请检查 FFmpeg 安装。'
   if (/replace an input/.test(detail)) return '请另选保存位置，以免覆盖原片。'

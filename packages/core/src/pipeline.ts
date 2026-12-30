@@ -1,7 +1,7 @@
 import { transcribeCatalog, type AsrOptions } from './asr.js'
 import { analyzeMusic, withMusic } from './music-analysis.js'
 import { randomUUID } from 'node:crypto'
-import { mkdir, rename, rm, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path'
 import {
   MeasurementsSchema,
@@ -100,13 +100,14 @@ export async function renderAndVerify(
 ) {
   const options = RenderOptionsSchema.parse(input)
   const out = resolve(options.out)
+  const sheet = options.contactSheet && resolve(options.contactSheet)
   const { signal } = control
   signal?.throwIfAborted()
-  if (film.files.some((file) => pathKey(file) === pathKey(out)))
+  const outputs = new Set([out, ...(sheet ? [sheet] : [])].map(pathKey))
+  if (film.files.some((file) => outputs.has(pathKey(file))))
     throw new Error('Cannot overwrite source media')
   await mkdir(dirname(out), { recursive: true })
   const tmp = join(dirname(out), '.' + randomUUID() + '.mp4')
-  const sheet = options.contactSheet && resolve(options.contactSheet)
   const tempSheet = sheet && join(dirname(sheet), '.' + randomUUID() + '.png')
   try {
     const encoder = await runEngine(
@@ -167,31 +168,46 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
   const settings = RenderOptionsSchema.parse(options)
   const director = options.director ?? selectDirector(options.env)
   const project = resolve(options.project ?? settings.out.slice(0, -4) + '.unreel')
+  const output = resolve(settings.out)
+  const cover = settings.cover && (settings.cover === true ? output.slice(0, -4) + '.cover.jpg' : resolve(settings.cover))
+  const images = [...(cover ? [cover] : []), ...(settings.contactSheet ? [resolve(settings.contactSheet)] : [])]
   const { signal, onProgress } = options
   const progress = (step: Step, fraction = 0) => {
     signal?.throwIfAborted()
     onProgress?.(step, fraction)
   }
   progress('scan')
-  const relativeOut = relative(pathKey(directory), pathKey(settings.out))
-  if (!isAbsolute(relativeOut) && relativeOut.split(sep)[0] !== '..' && existsSync(settings.out)) {
-    const previous = await loadState(project)
-    if (
-      !previous?.output ||
-      pathKey(previous.output) !== pathKey(settings.out) ||
-      pathKey(previous.catalog.directory) !== pathKey(directory)
-    )
+  const previous = await loadState(project)
+  const sameSource = previous && pathKey(previous.catalog.directory) === pathKey(directory)
+  const relativeOut = relative(pathKey(directory), pathKey(output))
+  if (!isAbsolute(relativeOut) && relativeOut.split(sep)[0] !== '..' && existsSync(output)) {
+    if (!sameSource || !previous.output || pathKey(previous.output) !== pathKey(output))
       throw new Error('Refusing to replace an input video')
+  }
+  // Sidecars inside the import directory are themselves valid photo formats.
+  const generated: string[] = []
+  for (const image of sameSource ? previous.imageOutputs ?? [] : []) {
+    const info = await stat(image.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+      return undefined
+    })
+    if (info?.isFile() && info.size === image.size && info.mtimeMs === image.mtimeMs)
+      generated.push(image.path)
   }
   let catalog = await scanDirectory(directory, {
     ...options,
     project,
-    ignore: [settings.out],
+    ignore: [output, ...generated],
     onAsset(asset, done, total) {
       options.onAsset?.(asset, done, total)
       progress('scan', done / total)
     },
   })
+  const inputs = new Set([
+    ...catalog.assets.flatMap((a) => a.normalizedPath ? [a.path, a.normalizedPath] : [a.path]),
+    ...(catalog.skipped ?? []).map((a) => a.path),
+  ].map(pathKey))
+  if (images.some((path) => inputs.has(pathKey(path)))) throw new Error('Cannot overwrite source media')
   progress('scan', 1)
   progress('direct')
   let musicTrackId = options.musicTrackId
@@ -211,12 +227,6 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
   progress('compile')
   const stale = await completedFilms(project)
   const film = await compileToOpenFilm(catalog, plan, { project, resolution: settings.resolution, signal })
-  const output = resolve(settings.out)
-  const cover = settings.cover
-    ? settings.cover === true
-      ? output.slice(0, -4) + '.cover.jpg'
-      : resolve(settings.cover)
-    : undefined
   let quality
   try {
     progress('renderAndVerify')
@@ -236,6 +246,10 @@ export async function runPipeline(directory: string, options: PipelineOptions) {
       plan,
       filmRoot: film.root,
       output,
+      imageOutputs: await Promise.all(images.map(async (path) => {
+        const { size, mtimeMs } = await stat(path)
+        return { path, size, mtimeMs }
+      })),
       quality,
     }
     await writeFile(join(film.root, '.unreel-build'), 'complete')

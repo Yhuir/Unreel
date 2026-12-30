@@ -58,7 +58,9 @@ export function validatePlan(
   catalog: {
     customTracks?: MediaCatalog['customTracks']
     musicMeta?: MusicMeta
-    assets: Array<Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'> & { bestSec?: number }>
+    assets: Array<
+      Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'> & Partial<Pick<MediaAsset, 'kind' | 'bestSec'>>
+    >
   },
 ) {
   const plan = EditPlanSchema.parse(input)
@@ -84,18 +86,29 @@ export function validatePlan(
     totalFrames += frames
     if (!clip || outSec > clip.durationSec || frames < 1)
       throw new Error('Unknown, excluded or out-of-range clip')
+    if (clip.kind === 'photo' && speed !== 1) throw new Error('Photos require playback speed 1')
+    if (shot.photoMotion !== undefined && clip.kind !== 'photo')
+      throw new Error('Photo motion requires a photo')
+    if (shot.layout?.startsWith('split-') && shot.photoMotion && shot.photoMotion !== 'none')
+      throw new Error('Photo motion requires a full-screen shot')
     if (speed < 1 && clip.fps < 50) throw new Error('Slow motion requires 50 fps')
     if (slots.has(slotId)) throw new Error('Duplicate slot')
     slots.add(slotId)
     const ranges = used.get(clipId) ?? []
-    if (ranges.some(([a, b]) => a < outSec && b > inSec)) throw new Error('Repeated footage')
+    if (clip.kind === 'photo' ? ranges.length > 0 : ranges.some(([a, b]) => a < outSec && b > inSec))
+      throw new Error('Repeated footage')
     ranges.push([inSec, outSec])
     used.set(clipId, ranges)
     if (
       new Set([clipId, ...alternativeClipIds]).size !== alternativeClipIds.length + 1 ||
       alternativeClipIds.some((id) => {
         const a = assets.get(id)
-        return !a || a.durationSec < outSec - inSec - 1e-6 || (speed < 1 && a.fps < 50)
+        return (
+          !a ||
+          a.durationSec < outSec - inSec - 1e-6 ||
+          (speed !== 1 && a.kind === 'photo') ||
+          (speed < 1 && a.fps < 50)
+        )
       })
     )
       throw new Error('Invalid alternative')
@@ -168,7 +181,7 @@ function speechWindow(
 }
 
 function speechSpans(asset: MediaAsset): [number, number][] {
-  return asset.transcript?.map((s) => [s.startSec, s.endSec]) ?? []
+  return asset.kind === 'photo' ? [] : (asset.transcript?.map((s) => [s.startSec, s.endSec]) ?? [])
 }
 
 export function snapSpeech(plan: EditPlan, assets: Array<MediaAsset | CloudRequest['clips'][number]>) {
@@ -177,7 +190,7 @@ export function snapSpeech(plan: EditPlan, assets: Array<MediaAsset | CloudReque
   const panels = companionRanges(plan, clips).flat()
   for (const shot of plan.shots) {
     const asset = clips.get(shot.clipId)!
-    const spans = 'path' in asset ? speechSpans(asset) : asset.speechSpans
+    const spans = asset.kind === 'photo' ? [] : 'path' in asset ? speechSpans(asset) : asset.speechSpans
     if (!spans?.length) continue
     const busy: [number, number][] = []
     for (const other of plan.shots)
@@ -191,6 +204,24 @@ export function snapSpeech(plan: EditPlan, assets: Array<MediaAsset | CloudReque
     }
   }
   return plan
+}
+
+// Keep a modest share of each available kind when a rank cutoff favors the other.
+function keepMixed(selected: MediaAsset[], ranked: MediaAsset[]) {
+  if (selected.length < 2) return
+  for (const kind of ['photo', 'video'] as const) {
+    const candidates = ranked.filter((a) => a.kind === kind)
+    if (!candidates.length) continue
+    const fraction = Math.min(0.25, candidates.length / ranked.length)
+    const minimum = Math.max(1, Math.round(selected.length * fraction))
+    for (let count = selected.filter((a) => a.kind === kind).length; count < minimum; count++) {
+      const last = selected.findLastIndex((a) => a.kind !== kind && a.mark !== 'must_keep')
+      if (last < 0) break
+      const next = candidates.find((a) => !selected.some((b, i) => i !== last && similar(a, b)))
+      if (!next) break
+      selected[last] = next
+    }
+  }
 }
 
 function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, library: MusicCatalogProvider) {
@@ -211,6 +242,7 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, lib
     if (!selected.some((b) => similar(a, b))) selected.push(a)
   }
   if (selected.length < 2) throw new Error('Need at least two distinct usable clips')
+  keepMixed(selected, sorted)
   selected.sort((a, b) => a.capturedAt.localeCompare(b.capturedAt) || a.path.localeCompare(b.path))
   // Within a day, lead with an expressive moment, save movement for the lift and leave room for a quiet ending.
   for (let start = 0; start < selected.length;) {
@@ -236,6 +268,17 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, lib
         start + Math.floor((end - start) * 0.64),
       )
     }
+    // Break up long runs of stills using nearby footage from the same day.
+    for (let i = start + 2; i < end; i++) {
+      if (
+        selected[i - 2]!.kind !== 'photo' ||
+        selected[i - 1]!.kind !== 'photo' ||
+        selected[i]!.kind !== 'photo'
+      )
+        continue
+      const video = selected.findIndex((a, j) => j > i && j < end && a.kind === 'video')
+      if (video >= 0) selected.splice(i, 0, ...selected.splice(video, 1))
+    }
     start = end
   }
   const fps = o.targetFps ?? 30
@@ -249,18 +292,13 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, lib
   const phase = track.beatsSec[0]!
   let at = 0
   const shots: EditShot[] = selected.map((a, i) => {
-    const speed = !a.transcript?.length && a.fps >= 50 && a.motion > 0.23 && fps <= 30 ? 0.5 : 1
-    const ideal = Math.min(
-      rules.shotSeconds.max,
-      Math.max(rules.shotSeconds.min, (duration * weights[i]!) / sum),
-    )
+    const photo = a.kind === 'photo'
+    const longest = photo ? 2.8 : rules.shotSeconds.max
+    const speed = !photo && !a.transcript?.length && a.fps >= 50 && a.motion > 0.23 && fps <= 30 ? 0.5 : 1
+    const ideal = Math.min(longest, Math.max(rules.shotSeconds.min, (duration * weights[i]!) / sum))
     const max = a.durationSec / speed
     const nearest = phase + Math.round((at + ideal - phase) / beat) * beat - at
-    let length = Math.min(
-      max,
-      rules.shotSeconds.max,
-      nearest < rules.shotSeconds.min ? nearest + beat : nearest,
-    )
+    let length = Math.min(max, longest, nearest < rules.shotSeconds.min ? nearest + beat : nearest)
     const spans = speechSpans(a)
     if (spans.length) {
       // Try nearby beats before accepting a partial sentence. The end of
@@ -295,8 +333,14 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, lib
       inSec,
       outSec: Math.min(a.durationSec, inSec + source),
       speed,
+      ...(photo && { photoMotion: i % 2 ? 'zoom-out' : 'zoom-in' }),
       alternativeClipIds: sorted
-        .filter((b) => !selected.includes(b) && b.durationSec >= source && (speed === 1 || b.fps >= 50))
+        .filter(
+          (b) =>
+            !selected.includes(b) &&
+            b.durationSec >= source &&
+            (speed === 1 || (b.kind === 'video' && b.fps >= 50)),
+        )
         .slice(0, 4)
         .map((b) => b.id),
     }
@@ -351,13 +395,21 @@ function localPlan(assets: MediaAsset[], duration: number, o: DirectOptions, lib
         .filter((a) => {
           if (reserved.has(a.id) || a.id === shot.clipId || a.durationSec < length) return false
           const primary = shots.find((s) => s.clipId === a.id)
-          return !primary || Math.max(primary.inSec, a.durationSec - primary.outSec) >= length
+          return (
+            !primary ||
+            (a.kind === 'video' && Math.max(primary.inSec, a.durationSec - primary.outSec) >= length)
+          )
         })
-        .sort((a, b) => Number(selected.includes(a)) - Number(selected.includes(b)))
+        .sort(
+          (a, b) =>
+            Number(selected.includes(a)) - Number(selected.includes(b)) ||
+            Number(a.kind === selected[index]!.kind) - Number(b.kind === selected[index]!.kind),
+        )
         .slice(0, count)
       if (companions.length !== count) continue
       shot.companionClipIds = companions.map((a) => a.id)
       shot.layout = count === 1 ? 'split-2' : 'split-3'
+      delete shot.photoMotion
       for (const a of companions) reserved.add(a.id)
     }
   }
@@ -543,6 +595,7 @@ function describe(assets: MediaAsset[]) {
   return assets.map(
     ({
       id,
+      kind,
       durationSec,
       fps,
       mark,
@@ -561,6 +614,7 @@ function describe(assets: MediaAsset[]) {
       voiceSegmentCount: voiceEnergySec.length,
       ...(transcript?.length && { speechSpans: transcript.slice(0, 64).map((s) => [s.startSec, s.endSec]) }),
       id,
+      kind,
       durationSec,
       fps,
       mark,
@@ -587,7 +641,10 @@ function shortlist(assets: MediaAsset[]) {
     if (chosen.size >= 24) break
     chosen.add(asset)
   }
-  return assets.filter((a) => chosen.has(a))
+  const selection = [...chosen]
+  keepMixed(selection, ranked)
+  const result = new Set(selection)
+  return assets.filter((a) => result.has(a))
 }
 
 async function online(
@@ -659,6 +716,8 @@ function planPrompt(clips: unknown[], duration: number, o: DirectOptions, meta?:
   return [
     pack.instruction,
     'Images correspond to the first 24 candidates. Any remaining locked clips are metadata only.',
+    'Photo candidates use speed 1, begin at 0 and usually last 1.8–2.8 seconds. Mix photos with footage where available. Use photoMotion zoom-in or zoom-out only for a full-screen photo. Split companions may be photos. Candidates without kind are videos.',
+    'Use each photo at most once across main shots and split companions.',
     'When allowSplits is false omit layout and companionClipIds. Omit note unless editorial, and omit chapterTitle in minimal mode. Respect previewHook even when false.',
     "Choose the user's requested format, track and grade where given. Keep cuts on musical beats, particularly through the climax.",
     'Return only JSON matching this schema. Use at least two shots. Images follow list order.',
@@ -706,6 +765,10 @@ export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
     const catalog = { assets: clips, musicMeta: input.musicMeta }
     const clean = applyDirectives(result, options)
     if (!input.musicMeta && isRecord(clean)) delete clean.musicCues
+    if (clips.every((clip) => clip.kind === undefined) && isRecord(clean) && Array.isArray(clean.shots)) {
+      // Clients that predate media kinds use a strict shot schema without photoMotion.
+      for (const shot of clean.shots as unknown[]) if (isRecord(shot)) delete shot.photoMotion
+    }
     const plan = validatePlan(clean, catalog)
     const formatted = validatePlan(
       {

@@ -100,7 +100,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
             <h1>电影回忆</h1>
             <p>Cinematic Memories</p>
           </div>
-          <span>根据 {clips.length} 段素材自动编排</span>
+          <span>根据 {clips.length} 项素材自动编排</span>
         </div>
         <fieldset>
           <legend>画面色调</legend>

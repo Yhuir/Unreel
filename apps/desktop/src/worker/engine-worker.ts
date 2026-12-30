@@ -121,6 +121,7 @@ const listen = controller(async (job, cache, signal) => {
         }
         const clip = {
           id: a.id,
+          kind: a.kind,
           name: basename(a.path),
           mark: a.mark,
           capturedAt: a.capturedAt,
@@ -247,7 +248,7 @@ const listen = controller(async (job, cache, signal) => {
       catalog.skipped?.some((a) => key(a.path) === key(dest)) ||
       sources.some((f) => key(f) === key(dest))
     )
-      throw new Error('Refusing to replace an input video')
+      throw new Error('Refusing to replace an input file')
   }
   if (job.type === 'coverPreview' || job.type === 'coverExport') {
     const spec = job.spec ?? current.cover ?? plan.cover ?? selectCoverSpec(plan, catalog)

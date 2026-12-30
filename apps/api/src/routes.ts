@@ -105,6 +105,7 @@ export function createApp(db: Database, env: NodeJS.ProcessEnv, timeoutMs = 6000
   app.post('/v1/ai/direct', async (c) => {
     const userId = authenticate(c.req.header('Authorization'), secret)
     // Old clients validate the returned plan against their local palette names.
+    // The director also omits photoMotion for clients that do not send media kinds.
     const raw = parse(
       (await readBody(c.req.raw, directorLimit)).toString(),
       z.looseObject({ gradeId: z.string() }),

@@ -367,7 +367,7 @@ export function CoverDialog({ close }: { close: () => void }) {
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
-  const rendered = useRef<CoverSpec | undefined | null>(null)
+  const [rendered, setRendered] = useState<CoverSpec | undefined | null>(null)
   // Coalesce edits while a seek is in flight. Only schedule the latest draft.
   useEffect(
     () => () => {
@@ -376,18 +376,18 @@ export function CoverDialog({ close }: { close: () => void }) {
     [],
   )
   useEffect(() => {
-    if (busy || saving || rendered.current === draft) return
+    if (busy || saving || rendered === draft) return
     const timer = setTimeout(
       async () => {
         setBusy(true)
         setStatus('')
         const reply = await send({ type: 'coverPreview', spec: draft })
         if (reply.type === 'cover') {
-          rendered.current = draft ?? reply.spec
+          setRendered(draft ?? reply.spec)
           setDraft((value) => value ?? reply.spec)
           setUrl(reply.url)
         } else {
-          rendered.current = draft
+          setRendered(draft)
           setUrl('')
           setStatus(reply.type === 'error' ? reply.message : '未能生成封面。')
         }
@@ -396,9 +396,9 @@ export function CoverDialog({ close }: { close: () => void }) {
       draft ? 140 : 0,
     )
     return () => clearTimeout(timer)
-  }, [busy, saving, draft])
+  }, [busy, saving, draft, rendered])
   async function save() {
-    if (!draft || saving || busy || rendered.current !== draft) return
+    if (!draft || saving || busy || rendered !== draft) return
     setSaving(true)
     const reply = await send({ type: 'coverExport', spec: draft })
     setStatus(reply.type === 'ok' ? '已保存 JPG 封面' : reply.type === 'error' ? reply.message : '')
@@ -427,8 +427,13 @@ export function CoverDialog({ close }: { close: () => void }) {
                   <button
                     key={clip.id}
                     aria-pressed={selected?.clipId === clip.id}
-                    title={selected?.clipId === clip.id ? '再点一次切换取帧位置' : clip.name}
+                    title={
+                      clip.kind !== 'photo' && selected?.clipId === clip.id
+                        ? '再点一次切换取帧位置'
+                        : clip.name
+                    }
                     onClick={() => {
+                      if (clip.kind === 'photo' && selected?.clipId === clip.id) return
                       const frames = structuredClone(draft.frames)
                       const fraction =
                         selected?.clipId !== clip.id
@@ -438,7 +443,10 @@ export function CoverDialog({ close }: { close: () => void }) {
                             : selected.atSec / clip.duration < 0.65
                               ? 0.8
                               : 0.2
-                      frames[row] = { clipId: clip.id, atSec: clip.duration * fraction }
+                      frames[row] = {
+                        clipId: clip.id,
+                        atSec: clip.kind === 'photo' ? 0 : clip.duration * fraction,
+                      }
                       setDraft({ ...draft, frames })
                     }}
                   >
@@ -481,7 +489,7 @@ export function CoverDialog({ close }: { close: () => void }) {
             <div role="status">{busy ? '正在更新预览…' : status}</div>
             <button
               className="primary"
-              disabled={!url || busy || saving || rendered.current !== draft}
+              disabled={!url || busy || saving || rendered !== draft}
               onClick={() => void save()}
             >
               <Download />

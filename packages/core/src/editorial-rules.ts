@@ -50,16 +50,23 @@ export function musicWindows({
 export const score = (a: MediaAsset) =>
   a.sharpness * 0.26 +
   a.exposure * 0.32 +
-  Math.min(0.45, a.motion) * 0.4 +
-  a.audioActivity * 0.1 +
-  (!a.steadyAmbience && a.voiceEnergySec.length ? 0.12 : 0)
+  (a.kind === 'photo'
+    ? 0.13
+    : Math.min(0.45, a.motion) * 0.4 +
+      a.audioActivity * 0.1 +
+      (!a.steadyAmbience && a.voiceEnergySec.length ? 0.12 : 0))
 
-// Reserve original trims before placing panels, including for paid plans before a charge is finalized.
-export function companionRanges<T extends { durationSec: number; bestSec?: number }>(
+// A photo occupies its entire virtual source window wherever it appears.
+export function companionRanges<T extends { durationSec: number; bestSec?: number; kind?: MediaAsset['kind'] }>(
   plan: EditPlan,
   assets: Map<string, T>,
 ) {
-  const reserved = plan.shots.map((s) => ({ id: s.clipId, from: s.inSec, to: s.outSec }))
+  const reserved = plan.shots.map((s) => {
+    const asset = assets.get(s.clipId)
+    return asset?.kind === 'photo'
+      ? { id: s.clipId, from: 0, to: asset.durationSec }
+      : { id: s.clipId, from: s.inSec, to: s.outSec }
+  })
   return plan.shots.map((shot) =>
     (shot.companionClipIds ?? []).map((id) => {
       const asset = assets.get(id)
@@ -76,7 +83,9 @@ export function companionRanges<T extends { durationSec: number; bestSec?: numbe
         .map((g) => Math.max(g.left, Math.min(g.right - length, ideal)))
       const from = choices.sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0]
       if (from === undefined) throw new Error('Repeated footage in companion clip')
-      reserved.push({ id, from, to: from + length })
+      reserved.push(
+        asset.kind === 'photo' ? { id, from: 0, to: asset.durationSec } : { id, from, to: from + length },
+      )
       return { asset, from, to: from + length }
     }),
   )

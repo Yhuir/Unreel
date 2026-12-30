@@ -22,6 +22,40 @@ interface ColorEngine {
   setOp(ctf: string, name: string, xml: string): string
 }
 export const colorEngine = (): Promise<ColorEngine> => import(String('openfilm/color'))
+type GradeFile = { name: string; text: string }
+
+async function bakeGrade(files: GradeFile[]) {
+  const { parseColorTransform, bake } = await colorEngine()
+  return bake(
+    files.flatMap((file) => parseColorTransform(file.text, file.name)),
+    { size: 65 },
+  )
+}
+
+export async function photoGradeMapper(files: GradeFile[]) {
+  const { compile, parseColorTransform, sampleBaked } = await colorEngine()
+  let sample: ReturnType<ColorEngine['compile']>
+  if (files.length === 1) {
+    // The video path sends a lone .cube straight to FFmpeg's tetrahedral sampler.
+    const { name, text } = files[0]!
+    const ops = parseColorTransform(text, name).map((op) =>
+      typeof op === 'object' && op !== null && 'type' in op && op.type === 'lut3d'
+        ? { ...op, interpolation: 'tetrahedral' }
+        : op,
+    )
+    sample = compile(ops)
+  } else {
+    const cube = await bakeGrade(files)
+    sample = (r, g, b, out) => sampleBaked(cube, r, g, b, out)
+  }
+  return (rgb: Buffer) => {
+    const pixel = [0, 0, 0]
+    for (let i = 0; i < rgb.length; i += 3) {
+      sample(rgb[i]! / 255, rgb[i + 1]! / 255, rgb[i + 2]! / 255, pixel)
+      for (let j = 0; j < 3; j++) rgb[i + j] = Math.max(0, Math.min(255, Math.round(pixel[j]! * 255)))
+    }
+  }
+}
 export function displayTransforms(hdr: 'HLG' | 'PQ' | 'Log' | 'SDR', transfer: string) {
   if (hdr === 'SDR') return []
   if (hdr === 'Log' && !/apple[ -]?log/i.test(transfer))
@@ -101,11 +135,7 @@ export async function gradedFrameSource(
 
 // Same content key and grid as the pinned engine's seekable stageGrade.
 // Reuse its exact file when available. A stand-alone cover need not have a film build.
-export async function stageCube(
-  files: { name: string; text: string }[],
-  destination: string,
-  filmRoot?: string,
-) {
+export async function stageCube(files: GradeFile[], destination: string, filmRoot?: string) {
   if (files.length === 1) return fs.writeFile(destination, files[0]!.text)
   const hash = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16)
   const key = hash(['65', ...files.map((file) => hash(file.text))].join('\0'))
@@ -119,9 +149,8 @@ export async function stageCube(
   }
   let cube = cubeCache.get(key)
   if (!cube) {
-    const { parseColorTransform, bake, cubeText } = await colorEngine()
-    const ops = files.flatMap((file) => parseColorTransform(file.text, file.name))
-    cube = cubeText(bake(ops, { size: 65 }), 'Unreel')
+    const { cubeText } = await colorEngine()
+    cube = cubeText(await bakeGrade(files), 'Unreel')
     if (cubeCache.size >= 6) cubeCache.delete(cubeCache.keys().next().value!)
     cubeCache.set(key, cube)
   }

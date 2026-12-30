@@ -8,7 +8,7 @@ import {
   type templateIds,
 } from './contracts.js'
 import { assetRoot, musicCatalog, type MusicCatalogProvider } from './music-catalog.js'
-import { media } from './media.js'
+import { assertSourceRevision, media } from './media.js'
 import {
   editorialRules as rules,
   companionRanges,
@@ -17,15 +17,24 @@ import {
   musicWindows,
 } from './editorial-rules.js'
 import { validatePlan } from './provider.js'
-import { stageGrades } from './color-match.js'
+import { gradeChains, photoGrader, stageGrades } from './color-match.js'
 import { cameraShake, bindSource } from './openfilm-adapter.js'
+import { photoPath } from './photos.js'
 
 const fixed = (n: number) => Number(n.toFixed(9))
 const escapeCue = (s: string) =>
   s.trim().replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 const escapeText = (s: string) => escapeCue(s).replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 
-type Cut = { asset: MediaAsset; start: number; end: number; from: number; to: number; speed: number }
+type Cut = {
+  asset: MediaAsset
+  start: number
+  end: number
+  from: number
+  to: number
+  speed: number
+  photoMotion?: EditPlan['shots'][number]['photoMotion']
+}
 
 function previewCuts(plan: EditPlan, body: Cut[]): Cut[] {
   const p = rules.preview
@@ -129,6 +138,7 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
       from: shot.inSec,
       to: shot.inSec + (count / fps) * shot.speed,
       speed: shot.speed,
+      photoMotion: shot.photoMotion,
     }
   })
   const preview = previewCuts(plan, body)
@@ -147,6 +157,7 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
 function narrationLevels(cuts: Cut[], start: number, length: number) {
   const dips: [number, number][] = []
   for (const cut of cuts) {
+    if (cut.asset.kind === 'photo') continue
     const spans = cut.asset.transcript?.length
       ? cut.asset.transcript.map(({ startSec, endSec }) => [startSec, endSec] as const)
       : cut.asset.steadyAmbience
@@ -282,11 +293,17 @@ export async function compileToOpenFilm(
         return { asset, start, end, from, to: Math.min(asset.durationSec, from + (end - start)), speed: 1 }
       }),
     )
+    const used = [...cuts, ...panels.flat()].map((c) => c.asset)
+    const chain = await gradeChains(used, plan.gradeId)
     const styles = await stageGrades(
-      [...cuts, ...panels.flat()].map((c) => c.asset),
+      used.filter((a) => a.kind === 'video'),
       plan.gradeId,
       looks,
+      chain,
     )
+    const gradePhoto = photoGrader()
+    const still = (id: string, src: string, start: number, end: number, style = '') =>
+      `<img data-openfilm-frame-cut="${plan.targetFps}" id="${id}" alt="" at="${String(start)}" src="${src}#t=0,${String(end - start)}" style="object-fit: cover; ${style}">`
     const video: string[][] = [[], [], []],
       ambient: string[][] = [[], []],
       files: string[] = []
@@ -303,26 +320,44 @@ export async function compileToOpenFilm(
             .png()
             .toFile(join(root, 'assets', 'paper.png'))
         }
-        paper.push(
-          `<img id="paper-${i}" at="${fixed(start)}" src="assets/paper.png#t=0,${fixed(end - start)}" style="object-fit: cover">`,
-        )
+        paper.push(still('paper-' + i, 'assets/paper.png', start, end))
       }
       for (const [j, cell] of cells.entries()) {
         signal?.throwIfAborted()
-        const info = await stat(cell.asset.path)
-        if (info.size !== cell.asset.size || info.mtimeMs !== cell.asset.mtimeMs)
-          throw new Error('Source changed since scan')
+        await assertSourceRevision(cell.asset)
+        files.push(cell.asset.path)
+        if (cell.asset.kind === 'photo') {
+          const { default: sharp } = await import('sharp')
+          const key = index < 0 ? 'preview-' + i : j ? index + '-p' + j : String(index)
+          const src = 'assets/shot-' + key + '.jpg'
+          const { data, info } = await sharp(await photoPath(cell.asset))
+            .rotate()
+            .toColorspace('srgb')
+            .flatten({ background: '#000' })
+            .raw()
+            .toBuffer({ resolveWithObject: true })
+          signal?.throwIfAborted()
+          await gradePhoto(chain(cell.asset), data)
+          await sharp(data, { raw: info })
+            .jpeg({ quality: 96, chromaSubsampling: '4:4:4' })
+            .toFile(join(root, src))
+          const motion =
+            cells.length === 1 && (cut.photoMotion === 'zoom-in' || cut.photoMotion === 'zoom-out')
+              ? `animation: ${cut.photoMotion === 'zoom-in' ? 'kb-in' : 'kb-out'} var(--clip-length) linear both;`
+              : ''
+          video[j]!.push(still('v' + key, src, start, end, boxes[j] + motion))
+          continue
+        }
         const ext = extname(cell.asset.path)
         if (!/^\.[a-z0-9]+$/i.test(ext)) throw new Error('Invalid media extension')
         const key = index < 0 ? 'preview-' + i : j ? index + '-panel-' + j : String(index)
         const src = 'assets/shot-' + key + ext
         await bindSource(root, src, cell.asset.path)
-        files.push(cell.asset.path)
         const shake =
           cell.asset.motion > 0.4 ? await cameraShake(cell.asset.path, cell.from, cell.to, signal) : 0
         const steady = shake > 0.008 ? '--of-stabilize: 28; ' : ''
         video[j]!.push(
-          `<video data-openfilm-frame-cut="${plan.targetFps}" id="v${key}" at="${fixed(start)}" src="${src}#t=${fixed(cell.from)},${fixed(cell.to)}" speed="${cell.speed}" muted style="object-fit: cover; ${boxes[j]}${steady}--of-lut: ${styles.get(cell.asset.id)!}"></video>`,
+          `<video data-openfilm-frame-cut="${plan.targetFps}" id="v${key}" at="${String(start)}" src="${src}#t=${fixed(cell.from)},${fixed(cell.to)}" speed="${cell.speed}" muted style="object-fit: cover; ${boxes[j]}${steady}--of-lut: ${styles.get(cell.asset.id)!}"></video>`,
         )
         if (j || !asset.hasAudio || (index < 0 && asset.transcript?.length)) continue
         // A split shares the primary soundtrack. Adjacent J-cuts alternate lanes.
@@ -378,7 +413,13 @@ export async function compileToOpenFilm(
       ...ambient.map((a) => a.join('\n')),
       await music(root, plan, catalog, cuts, files, signal),
     ]
-    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=${width}, height=${height}"></head><body>
+    const keyframes = all.some((c) => c.photoMotion === 'zoom-in' || c.photoMotion === 'zoom-out')
+      ? `<style>
+@keyframes kb-in { from { scale: 1 } to { scale: 1.05 } }
+@keyframes kb-out { from { scale: 1.05 } to { scale: 1 } }
+</style>`
+      : ''
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=${width}, height=${height}">${keyframes}</head><body>
 ${tracks
   .filter(Boolean)
   .map((track) => '<section>\n' + track + '\n</section>')
@@ -470,12 +511,19 @@ function captionPages(text: string) {
   return pages
 }
 
-type Cue = { id: string; start: number; end: number; settings: string; text: string }
+type Cue = {
+  id: string
+  start: number
+  end: number
+  settings: string
+  text: string
+}
 async function captionTrack(root: string, plan: EditPlan, cuts: Cut[], signal?: AbortSignal) {
   const active = new Set<Cut>()
   const cues: Cue[] = []
   if (!plan.captions) return { track: '', active }
   for (const cut of cuts) {
+    if (cut.asset.kind === 'photo') continue
     for (const segment of cut.asset.transcript ?? []) {
       const start = cut.start + (Math.max(segment.startSec, cut.from) - cut.from) / cut.speed
       const end = Math.min(cut.end, cut.start + (segment.endSec - cut.from) / cut.speed)

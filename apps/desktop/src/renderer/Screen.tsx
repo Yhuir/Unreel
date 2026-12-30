@@ -143,7 +143,7 @@ export function Screen({ film }: { film: Film }) {
           return (
             <button
               key={s.slotId}
-              aria-label={'镜头 ' + (i + 1)}
+              aria-label={'镜头 ' + (i + 1) + (clip.kind === 'photo' ? ' · 照片' : '')}
               onClick={() => {
                 video.current!.currentTime = starts[i]!
                 select(i)

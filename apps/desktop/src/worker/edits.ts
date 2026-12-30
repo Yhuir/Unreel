@@ -39,6 +39,7 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
       if (!shot || catalog.assets.find((a) => a.id === shot.clipId)?.mark === 'must_keep')
         throw new Error('镜头已锁定或不存在')
       const removed = shot.clipId
+      let changedToPhoto = false
       if (change.kind === 'remove') {
         if (next.shots.length <= 2) throw new Error('至少保留两个镜头')
         next.shots = next.shots.filter((s) => s !== shot)
@@ -51,7 +52,15 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
         )
           throw new Error('备选镜头不可用')
         const duration = shot.outSec - shot.inSec
-        shot.inSec = Math.max(0, Math.min(clip.durationSec - duration, clip.bestSec - duration / 2))
+        const previous = catalog.assets.find((a) => a.id === removed)
+        if (previous?.kind !== clip.kind) shot.speed = 1
+        if (clip.kind === 'photo') {
+          shot.inSec = 0
+          changedToPhoto = previous?.kind !== 'photo'
+        } else {
+          delete shot.photoMotion
+          shot.inSec = Math.max(0, Math.min(clip.durationSec - duration, clip.bestSec - duration / 2))
+        }
         shot.outSec = Math.min(clip.durationSec, shot.inSec + duration)
         shot.alternativeClipIds = shot.alternativeClipIds.map((id) => (id === clip.id ? shot.clipId : id))
         shot.clipId = clip.id
@@ -78,6 +87,7 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
           delete s.companionClipIds
         }
       }
+      if (changedToPhoto && (!shot.layout || shot.layout === 'full')) shot.photoMotion = 'zoom-in'
       break
     }
   }

@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
+import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
+import type { MediaAsset } from './contracts.js'
 
 export function pathKey(path: string) {
   const absolute = resolve(path)
@@ -9,6 +11,15 @@ export function pathKey(path: string) {
     : absolute
 }
 export class MediaError extends Error {}
+
+export async function assertSourceRevision(asset: Pick<MediaAsset, 'path' | 'size' | 'mtimeMs'>) {
+  const info = await stat(asset.path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+    throw new MediaError('Source changed since scan', { cause: error })
+  })
+  if (!info.isFile() || info.size !== asset.size || info.mtimeMs !== asset.mtimeMs)
+    throw new MediaError('Source changed since scan')
+}
 
 export function media(
   command: 'ffprobe' | 'ffmpeg',

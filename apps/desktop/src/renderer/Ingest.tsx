@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowRight, FolderOpen, Film, Star, X, FolderInput } from 'lucide-react'
+import { ArrowRight, Files, FolderOpen, Film, Star, X, FolderInput } from 'lucide-react'
 import type { Clip } from '../shared/contracts'
 import { clock, perform, send, update, useProject } from './store'
 
@@ -8,7 +8,7 @@ function Thumb({ clip, disabled }: { clip: Clip; disabled: boolean }) {
   return (
     <article className={'thumb ' + clip.mark} title={clip.name}>
       <img draggable={false} decoding="async" alt={clip.name} src={clip.poster} />
-      <span className="duration">{clock(clip.duration)}</span>
+      <span className="duration">{clip.kind === 'photo' ? '照片' : clock(clip.duration)}</span>
       <div className="marks">
         {(['must_keep', 'exclude'] as const).map((mark, i) => {
           const active = clip.mark === mark
@@ -74,7 +74,7 @@ function Grid({ clips, reading }: { clips: Clip[]; reading: boolean }) {
               {'date' in row ? (
                 <h2 className="date">
                   {row.date}
-                  <span>{row.count} 段</span>
+                  <span>{row.count} 项素材</span>
                 </h2>
               ) : (
                 <div
@@ -101,14 +101,20 @@ export function Ingest() {
   const total = clips.filter((c) => c.mark !== 'exclude').length
   const keep = clips.filter((c) => c.mark === 'must_keep').length
   const pick = (
-    <button
-      className={clips.length ? 'secondary' : 'primary'}
-      disabled={reading}
-      onClick={() => perform({ type: 'pick' })}
-    >
-      <FolderOpen />
-      {clips.length ? '更换文件夹' : '选择文件夹 / 移动硬盘'}
-    </button>
+    <div className="flex flex-wrap items-center gap-3">
+      <button
+        type="button"
+        className={clips.length ? 'secondary' : 'primary'}
+        onClick={() => perform({ type: 'pick' })}
+      >
+        <FolderOpen aria-hidden="true" />
+        {clips.length ? '更换文件夹' : '选择文件夹 / 移动硬盘'}
+      </button>
+      <button type="button" className="secondary" onClick={() => perform({ type: 'pick', mode: 'files' })}>
+        <Files aria-hidden="true" />
+        选择文件
+      </button>
+    </div>
   )
   return (
     <main
@@ -135,7 +141,7 @@ export function Ingest() {
               <p>
                 {reading
                   ? `正在整理 · ${clips.length} / ${count}`
-                  : library.name + '  ·  ' + clips.length + ' 段视频'}
+                  : library.name + '  ·  ' + clips.length + ' 项素材'}
                 {!reading && library.skipped > 0 && `  ·  已跳过 ${library.skipped} 个无法读取的文件`}
               </p>
             </div>
@@ -152,13 +158,13 @@ export function Ingest() {
             <div className="flex items-center gap-5">
               <span className="flex items-center gap-2">
                 <Film />
-                {total} 段可用
+                {total} 项可用
               </span>
               <span className="flex items-center gap-2">
                 <Star className="gold" />
-                {keep} 段必留
+                {keep} 项必留
               </span>
-              <span>已排除 {clips.length - total} 段</span>
+              <span>已排除 {clips.length - total} 项</span>
             </div>
             <button className="primary" disabled={reading || total < 2} onClick={() => update({ page: 2 })}>
               继续 · 选择风格
@@ -169,13 +175,13 @@ export function Ingest() {
       ) : (
         <div className="dropzone">
           <FolderInput size={44} strokeWidth={1.25} className="gold" />
-          <h1>{reading ? '正在整理素材…' : '拖入视频或文件夹'}</h1>
+          <h1>{reading ? '正在整理素材…' : '拖入照片、视频或文件夹'}</h1>
           <p>
             {library.skipped
               ? `已跳过 ${library.skipped} 个无法读取的文件`
               : library.name && !reading
-                ? '没有找到可用视频，请换一个文件夹。'
-                : '原片留在原处，不占用额外的拷贝空间。'}
+                ? '没有找到可用素材，请重新选择。'
+                : '支持混合导入照片和视频，原片保留在原处。'}
           </p>
           {reading ? (
             <button className="secondary" onClick={() => send({ type: 'cancel' })}>

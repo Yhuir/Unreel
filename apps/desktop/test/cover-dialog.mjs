@@ -13,7 +13,7 @@ const { outputFiles } = await build({
       import {createRoot} from 'react-dom/client'
       import {CoverDialog} from './Dialogs'
       import {update} from './store'
-      update({library:{clips:[{id:'a',name:'lake',duration:5}]}})
+      update({library:{clips:[{id:'a',name:'lake',duration:5,kind:'video'},{id:'b',name:'photo',duration:6,kind:'photo'}]}})
       const root = createRoot(document.querySelector('main'))
       root.render(<CoverDialog close={() => root.unmount()} />)
     `,
@@ -28,29 +28,38 @@ try {
   await page.setContent('<main></main>')
   await page.evaluate(() => {
     window.commands = []
+    window.previews = []
     window.unreel = {
-      send: async ({ type }) => {
+      send: async ({ type, spec }) => {
         window.commands.push(type)
         if (type === 'coverExport')
           return new Promise((resolve) => {
             window.finish = () => resolve({ type: 'ok' })
           })
-        if (type === 'coverPreview')
+        if (type === 'coverPreview') {
+          window.previews.push(spec)
           return {
             type: 'cover',
             url: 'about:blank',
-            spec: {
+            spec: spec ?? {
               frames: Array(3).fill({ clipId: 'a', atSec: 1 }),
               title: 'Lake',
               layout: 'editorial-center',
             },
           }
+        }
         return { type: 'ok' }
       },
     }
   })
   await page.addScriptTag({ content: outputFiles[0].text })
   const dialog = page.locator('dialog[open]')
+  const photo = dialog.getByRole('button', { name: 'photo' })
+  await photo.click()
+  await page.waitForFunction(() => window.previews.at(-1)?.frames[0]?.clipId === 'b')
+  assert.deepEqual(await page.evaluate(() => window.previews.at(-1).frames[0]), { clipId: 'b', atSec: 0 })
+  assert.equal(await photo.getAttribute('title'), 'photo')
+  await photo.click()
   await dialog.getByText('导出封面 JPG').click()
   await dialog.getByText('正在保存…').waitFor()
   await page.keyboard.press('Escape')
@@ -62,7 +71,12 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => window.commands.includes('coverClose'))
   assert.equal(await dialog.count(), 0)
-  assert.deepEqual(await page.evaluate(() => window.commands), ['coverPreview', 'coverExport', 'coverClose'])
+  assert.deepEqual(await page.evaluate(() => window.commands), [
+    'coverPreview',
+    'coverPreview',
+    'coverExport',
+    'coverClose',
+  ])
   console.log('Cover save locks editing and Escape, then restores controls and allows close')
 } finally {
   await browser.close()

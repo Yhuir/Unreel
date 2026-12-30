@@ -1,5 +1,6 @@
 import { dialog, ipcMain, safeStorage, shell, utilityProcess, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
+import { mediaExtensions } from '@unreel/core'
 import { command, type Job, type Reply, type WorkerMessage, type WorkerRequest } from '../shared/contracts'
 import { AccountError, SettingsStore } from './settings'
 import type { MediaAccess } from './media-protocol'
@@ -112,7 +113,7 @@ export function bind(
         type: 'error',
         message:
           typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'drop'
-            ? '请拖入有效的本地视频或文件夹。'
+            ? '请拖入本地照片、视频或文件夹。'
             : '请检查输入内容及服务地址。',
       }
     const request = parsed.data
@@ -148,9 +149,19 @@ export function bind(
         case 'pick':
         case 'drop': {
           const sources =
-            request.type === 'pick'
-              ? (await dialog.showOpenDialog(window, { properties: ['openDirectory'] })).filePaths
-              : request.paths
+            request.type === 'drop'
+              ? request.paths
+              : (
+                  await dialog.showOpenDialog(
+                    window,
+                    request.mode === 'files'
+                      ? {
+                          properties: ['openFile', 'multiSelections'],
+                          filters: [{ name: '照片与视频', extensions: mediaExtensions }],
+                        }
+                      : { properties: ['openDirectory'] },
+                  )
+                ).filePaths
           if (!sources.length) return { type: 'cancelled' }
           return await run({ type: 'scan', sources })
         }

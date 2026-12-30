@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { OverlayOptions } from 'sharp'
@@ -11,9 +11,10 @@ import {
   type MediaAsset,
 } from './contracts.js'
 import { cutsFor } from './compiler.js'
-import { gradeChains } from './color-match.js'
-import { media, pathKey } from './media.js'
+import { gradeChains, photoGrader, readGradeFiles } from './color-match.js'
+import { assertSourceRevision, media, pathKey } from './media.js'
 import { gradedFrameSource, stageCube } from './openfilm-adapter.js'
+import { photoPath } from './photos.js'
 
 export function selectCoverSpec(
   plan: EditPlan,
@@ -46,13 +47,16 @@ export function selectCoverSpec(
     const repeat = used.includes(asset)
     used.push(asset)
     const margin = Math.min((to - from) / 4, 1 / asset.fps)
-    const atSec = Math.max(
-      from,
-      Math.min(
-        to - margin,
-        repeat ? (asset.bestSec > (from + to) / 2 ? from + margin : to - margin) : asset.bestSec,
-      ),
-    )
+    const atSec =
+      asset.kind === 'photo'
+        ? 0
+        : Math.max(
+            from,
+            Math.min(
+              to - margin,
+              repeat ? (asset.bestSec > (from + to) / 2 ? from + margin : to - margin) : asset.bestSec,
+            ),
+          )
     return { clipId: asset.id, atSec }
   }
   return {
@@ -87,32 +91,57 @@ async function triptych(
       const asset = catalog.assets.find((a) => a.id === clipId)
       if (!asset || asset.mark === 'exclude' || atSec >= asset.durationSec)
         throw new Error('Invalid cover frame')
-      const info = await stat(asset.path)
-      if (info.size !== asset.size || info.mtimeMs !== asset.mtimeMs)
-        throw new Error('Source changed since scan')
+      await assertSourceRevision(asset)
+      if (asset.kind === 'photo')
+        return {
+          asset,
+          atSec: 0,
+          path: await photoPath(asset),
+          files: chain(asset),
+        }
       const margin = Math.min(0.5, 2 / Math.max(1, asset.fps))
-      return { asset, atSec: Math.max(0, Math.min(atSec, asset.durationSec - margin)), files: chain(asset) }
+      return {
+        asset,
+        atSec: Math.max(0, Math.min(atSec, asset.durationSec - margin)),
+        path: asset.path,
+        files: chain(asset),
+      }
     }),
   )
-  const keys = rows.map(({ asset, atSec, files }) =>
-    JSON.stringify([asset.path, asset.size, asset.mtimeMs, atSec, files.map((f) => f.name)]),
+  const keys = rows.map(({ asset, atSec, path, files }) =>
+    JSON.stringify([asset.path, asset.size, asset.mtimeMs, path, atSec, files.map((f) => f.name)]),
   )
   const cached = lastPicture.get(plan)
   if (cached && keys.every((key, i) => cached.keys[i] === key)) return cached.rgb
   const inputs: string[][] = [],
     filters: string[] = []
   const tables = new Map<string, string>()
-  for (const [i, { asset, atSec, files }] of rows.entries()) {
+  const gradePhoto = photoGrader()
+  const bytes = 1080 * 480 * 3
+  const parts: Buffer[] = []
+  const videoRows: number[] = []
+  for (const [i, { asset, atSec, path, files }] of rows.entries()) {
     signal?.throwIfAborted()
     const prior = cached?.keys.indexOf(keys[i]!) ?? -1
     if (cached && prior >= 0) {
-      const bytes = 1080 * 480 * 3
-      const name = 'row-' + i + '.rgb'
-      await writeFile(join(dir, name), cached.rgb.subarray(bytes * prior, bytes * (prior + 1)), { signal })
-      inputs.push(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '1080x480', '-i', name])
-      filters.push('setsar=1')
+      parts[i] = cached.rgb.subarray(bytes * prior, bytes * (prior + 1))
       continue
     }
+    if (asset.kind === 'photo') {
+      const { default: sharp } = await import('sharp')
+      const rgb = await sharp(path)
+        .rotate()
+        .toColorspace('srgb')
+        .resize(1080, 480, { fit: 'cover', position: 'centre' })
+        .flatten({ background: '#000' })
+        .raw()
+        .toBuffer()
+      signal?.throwIfAborted()
+      await gradePhoto(files, rgb)
+      parts[i] = rgb
+      continue
+    }
+    videoRows.push(i)
     const index = cuts.findIndex((c) => c.asset.id === asset.id && c.from <= atSec && atSec < c.to)
     const cut = cuts[index]
     const copy =
@@ -137,13 +166,7 @@ async function triptych(
     let table = tables.get(key)
     if (!table) {
       table = 'grade-' + tables.size + '.cube'
-      const content = await Promise.all(
-        files.map(async (f) => ({
-          name: f.name,
-          text: 'text' in f ? f.text : await readFile(f.path, 'utf8'),
-        })),
-      )
-      await stageCube(content, join(dir, table), filmRoot)
+      await stageCube(await readGradeFiles(files), join(dir, table), filmRoot)
       tables.set(key, table)
     }
     inputs.push(['-ss', String(atSec), '-threads', '5', '-i', resolve(asset.path)])
@@ -156,8 +179,6 @@ async function triptych(
         ':interp=tetrahedral,format=rgb24',
     )
   }
-  const graph = filters.map((filter, i) => '[' + i + ':V:0]' + filter + '[row' + i + ']')
-  graph.push('[row0][row1][row2]vstack=inputs=3:shortest=1,format=rgb24[out]')
   async function decode(args: string[]) {
     const { data } = await media(
       'ffmpeg',
@@ -169,29 +190,37 @@ async function triptych(
     )
     return data
   }
-  let data = await decode([
-    ...inputs.flat(),
-    '-filter_complex_threads',
-    '4',
-    '-filter_complex',
-    graph.join(';'),
-    '-map',
-    '[out]',
-  ])
-  if (!data.length) {
-    // A VFR source can end well before its nominal duration. Keep the requested
-    // position for every working row and retry only empty seeks at the start.
-    const parts: Buffer[] = []
-    for (const [i, input] of inputs.entries()) {
-      const filter = ['-map', '0:V:0', '-vf', filters[i]!]
-      let row = await decode([...input, ...filter])
-      if (!row.length && input[0] === '-ss' && input[1] !== '0')
-        row = await decode(['-ss', '0', ...input.slice(2), ...filter])
-      parts.push(row)
+  if (inputs.length) {
+    const graph = filters.map((filter, i) => `[${i}:V:0]${filter}[row${i}]`)
+    if (inputs.length > 1) {
+      const layers = filters.map((_, i) => `[row${i}]`).join('')
+      graph.push(`${layers}vstack=inputs=${inputs.length}:shortest=1,format=rgb24[out]`)
     }
-    data = Buffer.concat(parts)
+    const video = await decode([
+      ...inputs.flat(),
+      '-filter_complex_threads',
+      '4',
+      '-filter_complex',
+      graph.join(';'),
+      '-map',
+      inputs.length === 1 ? '[row0]' : '[out]',
+    ])
+    if (video.length === inputs.length * bytes) {
+      for (const [i, row] of videoRows.entries()) parts[row] = video.subarray(i * bytes, (i + 1) * bytes)
+    } else {
+      // A VFR source can end before its nominal duration. Retry only empty seeks at the start.
+      for (const [i, input] of inputs.entries()) {
+        const filter = ['-map', '0:V:0', '-vf', filters[i]!]
+        let row = await decode([...input, ...filter])
+        if (!row.length && input[0] === '-ss' && input[1] !== '0')
+          row = await decode(['-ss', '0', ...input.slice(2), ...filter])
+        if (row.length !== bytes) throw new Error('Missing cover frame')
+        parts[videoRows[i]!] = row
+      }
+    }
   }
-  if (data.length !== 1080 * 1440 * 3) throw new Error('Missing cover frame')
+  const data = Buffer.concat(parts)
+  if (data.length !== bytes * 3) throw new Error('Missing cover frame')
   lastPicture.set(plan, { keys, rgb: data })
   return data
 }
@@ -295,7 +324,12 @@ export async function renderCover(
 ) {
   const spec = CoverSpecSchema.parse(input)
   signal?.throwIfAborted()
-  if (!/\.jpe?g$/i.test(out) || catalog.assets.some((a) => pathKey(a.path) === pathKey(out)))
+  const key = pathKey(out)
+  if (
+    !/\.jpe?g$/i.test(out) ||
+    catalog.assets.some((a) => pathKey(a.path) === key || (a.normalizedPath && pathKey(a.normalizedPath) === key)) ||
+    catalog.skipped?.some((a) => pathKey(a.path) === key)
+  )
     throw new Error('Invalid cover output')
   const dir = await mkdtemp(join(tmpdir(), 'unreel-cover-'))
   const tmp = join(dirname(out), '.' + randomUUID() + '.jpg')

@@ -1,7 +1,8 @@
-import { type MediaAsset, type MediaCatalog, EditPlanSchema } from '../src/contracts.js'
+import { type EditShot, type MediaAsset, type MediaCatalog, EditPlanSchema } from '../src/contracts.js'
 export function clip(id: string, overrides: Partial<MediaAsset> = {}): MediaAsset {
   return {
     id,
+    kind: 'video' as const,
     path: '/private/GPS-family/' + id + '.mov',
     width: 1920,
     height: 1080,
@@ -38,3 +39,21 @@ export const plan = EditPlanSchema.parse({
   targetFps: 30,
   shots: ['a', 'b'].map((id) => ({ slotId: id, clipId: id, inSec: 0, outSec: 2 })),
 })
+
+const first = plan.shots[0]!
+const second = plan.shots[1]!
+const photoPanel = (shot: EditShot): EditShot => ({ ...shot, layout: 'split-2', companionClipIds: ['a'] })
+export const photoReuseCases = [
+  {
+    name: 'photo-main-reuse',
+    edit: { ...plan, shots: [first, { ...first, slotId: 'second', inSec: 2, outSec: 4 }] },
+  },
+  {
+    name: 'photo-main-and-companion',
+    edit: { ...plan, shots: [first, photoPanel(second)] },
+  },
+  {
+    name: 'photo-two-companions',
+    edit: { ...plan, shots: [photoPanel({ ...first, clipId: 'c' }), photoPanel(second)] },
+  },
+]

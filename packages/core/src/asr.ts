@@ -24,7 +24,7 @@ export type AsrOptions = Pick<DirectOptions, 'captions' | 'director' | 'env' | '
 }
 
 export function needsSpeechAsr(asset: MediaAsset) {
-  return asset.hasAudio && !asset.steadyAmbience && asset.voiceEnergySec.length > 0
+  return asset.kind === 'video' && asset.hasAudio && !asset.steadyAmbience && asset.voiceEnergySec.length > 0
 }
 
 const verbose = z.object({

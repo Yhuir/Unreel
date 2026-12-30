@@ -157,3 +157,38 @@ it('accepts only a native picker result for local music and keeps cancellation i
   finish(reply)
   expect(await result).toEqual(reply)
 })
+
+it('keeps the folder picker separate from multi-select photo and video import', async () => {
+  const { call, worker, finish } = setup()
+  electron.dialog.showOpenDialog.mockResolvedValueOnce({
+    canceled: true,
+    filePaths: [],
+  })
+  await expect(call({ type: 'pick' })).resolves.toEqual({ type: 'cancelled' })
+  expect(electron.dialog.showOpenDialog).toHaveBeenLastCalledWith(expect.anything(), {
+    properties: ['openDirectory'],
+  })
+  expect(worker.postMessage).not.toHaveBeenCalled()
+  const paths = ['/picked.mov', '/picked.heic', '/picked.png']
+  electron.dialog.showOpenDialog.mockResolvedValueOnce({
+    canceled: false,
+    filePaths: paths,
+  })
+  const result = call({ type: 'pick', mode: 'files' })
+  await vi.waitFor(() =>
+    expect(worker.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ job: { type: 'scan', sources: paths } }),
+    ),
+  )
+  expect(electron.dialog.showOpenDialog).toHaveBeenLastCalledWith(expect.anything(), {
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      {
+        name: '照片与视频',
+        extensions: expect.arrayContaining(['mov', 'jpeg', 'png', 'webp', 'heic', 'heif']),
+      },
+    ],
+  })
+  finish({ type: 'ok' })
+  await expect(result).resolves.toEqual({ type: 'ok' })
+})

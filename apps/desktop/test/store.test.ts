@@ -9,6 +9,7 @@ const library = {
   skipped: 0,
   clips: ['a', 'b', 'c'].map((id) => ({
     id,
+    kind: 'video' as const,
     name: id,
     poster: id,
     mark: 'auto' as const,

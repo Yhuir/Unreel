@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ColorStats, GradeId, MediaAsset } from './contracts.js'
-import { colorEngine, displayTransforms } from './openfilm-adapter.js'
+import { colorEngine, displayTransforms, photoGradeMapper } from './openfilm-adapter.js'
 import { assetRoot } from './style-pack.js'
 
 export const targets: Record<GradeId, ColorStats> = {
@@ -97,8 +97,13 @@ export async function gradeChains(assets: MediaAsset[], grade: GradeId) {
     return [...files, { name: palette, path: join(assetRoot, palette) }]
   }
 }
-export async function stageGrades(assets: MediaAsset[], grade: GradeId, looks: string) {
-  const chain = await gradeChains(assets, grade)
+export async function stageGrades(
+  assets: MediaAsset[],
+  grade: GradeId,
+  looks: string,
+  chain?: Awaited<ReturnType<typeof gradeChains>>,
+) {
+  chain ??= await gradeChains(assets, grade)
   const staged = new Set<string>()
   const styles = new Map<string, string>()
   for (const asset of assets) {
@@ -113,6 +118,29 @@ export async function stageGrades(assets: MediaAsset[], grade: GradeId, looks: s
     styles.set(asset.id, files.map((f) => 'url(looks/' + f.name + ')').join(' '))
   }
   return styles
+}
+
+export function readGradeFiles(files: File[]) {
+  return Promise.all(
+    files.map(async (f) => ({
+      name: f.name,
+      text: 'text' in f ? f.text : await readFile(f.path, 'utf8'),
+    })),
+  )
+}
+
+export function photoGrader() {
+  const mappers = new Map<string, ReturnType<typeof photoGradeMapper>>()
+  return async (files: File[], rgb: Buffer) => {
+    const key = files.map((f) => f.name).join('/')
+    let mapper = mappers.get(key)
+    if (!mapper) {
+      mapper = readGradeFiles(files).then(photoGradeMapper)
+      mappers.set(key, mapper)
+    }
+    const apply = await mapper
+    apply(rgb)
+  }
 }
 
 // Style cards use a common poster. Evaluate its transforms directly, without

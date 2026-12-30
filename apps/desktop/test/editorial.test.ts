@@ -133,3 +133,58 @@ it('regenerates captions from remaining primary sources after replacement and re
     await rm(project, { recursive: true, force: true })
   }
 })
+
+it('resets playback speed and photo motion when a slot changes media kind', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'unreel-photo-edit-'))
+  try {
+    const { default: sharp } = await import('sharp')
+    const photo = join(project, 'photo.jpg')
+    await sharp({
+      create: { width: 320, height: 320, channels: 3, background: '#ca915d' },
+    })
+      .jpeg()
+      .toFile(photo)
+    const assets = await Promise.all(
+      ['a', 'b', 'c'].map(async (id) => {
+        const path = id === 'c' ? photo : join(project, id + '.mov')
+        if (path !== photo) await writeFile(path, id)
+        const { size, mtimeMs } = await stat(path)
+        return clip(id, {
+          kind: id === 'c' ? 'photo' : 'video',
+          path,
+          size,
+          mtimeMs,
+          hasAudio: false,
+        })
+      }),
+    )
+    const catalog = { directory: project, assets }
+    const base = EditPlanSchema.parse({
+      ...plan,
+      shots: [{ ...plan.shots[0], alternativeClipIds: ['c'], speed: 1.5 }, plan.shots[1]],
+    })
+    const replaced = revise(base, catalog, {
+      kind: 'replace',
+      slot: 'a',
+      clip: 'c',
+    })
+    expect(replaced.shots[0]).toMatchObject({
+      inSec: 0,
+      outSec: 2,
+      speed: 1,
+      photoMotion: 'zoom-in',
+    })
+    const compiled = await compileToOpenFilm(catalog, replaced, { project })
+    expect(await readFile(join(compiled.root, 'film.html'), 'utf8')).toContain('assets/shot-0.jpg#t=0,')
+    const restored = revise(replaced, catalog, {
+      kind: 'replace',
+      slot: 'a',
+      clip: 'a',
+    })
+    expect(restored.shots[0]?.speed).toBe(1)
+    expect(restored.shots[0]?.photoMotion).toBeUndefined()
+    expect(validatePlan(restored, catalog)).toEqual(restored)
+  } finally {
+    await rm(project, { recursive: true, force: true })
+  }
+})
