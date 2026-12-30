@@ -33,7 +33,7 @@ function setup() {
     }),
   })
   const quit = vi.fn()
-  const media = new MediaAccess(realpathSync(tmpdir()))
+  const media = new MediaAccess(realpathSync.native(tmpdir()))
   bind(win as unknown as BrowserWindow, tmpdir(), join(tmpdir(), 'unreel-no-such-settings.json'), media, quit)
   const handler = electron.ipcMain.handle.mock.lastCall![1] as (
     event: object,
@@ -107,7 +107,7 @@ it('replaces and releases only the cover capability and refuses renderer-provide
     title: 'Travel',
     layout: 'editorial-center',
   })
-  const project = join(realpathSync(tmpdir()), randomBytes(32).toString('hex'))
+  const project = join(realpathSync.native(tmpdir()), randomBytes(32).toString('hex'))
   await mkdir(project)
   const get = (url: string) => media.handle(new Request(url))
   async function preview() {
