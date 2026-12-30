@@ -81,7 +81,7 @@ describe('plan and local director', () => {
   })
   it('ships natural 33-point cubes and controlled seekable pages', async () => {
     for (const grade of cinematicMemories.grades) {
-      const rows = (await readFile(join(assetRoot, grade + '.cube'), 'utf8')).trim().split('\n')
+      const rows = (await readFile(join(assetRoot, grade + '.cube'), 'utf8')).trim().split(/\r?\n/)
       expect(rows[1]).toBe('LUT_3D_SIZE 33')
       expect(rows.slice(4)).toHaveLength(33 ** 3)
       const mid = rows[4 + 16 * (33 ** 2 + 33 + 1)]!.split(' ').map(Number)
