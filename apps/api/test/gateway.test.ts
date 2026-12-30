@@ -18,6 +18,7 @@ import { createApp } from '../src/routes.js'
 import { issueToken } from '../src/auth.js'
 import { postCredit } from '../src/credits.js'
 import { users, creditLogs } from '../src/db/schema.js'
+import { migrationSql } from '../src/db/migrations.js'
 
 const pg = new PGlite()
 const db = drizzle(pg)
@@ -139,17 +140,19 @@ const model = createServer(async (req, res) => {
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }))
 })
 let api: ReturnType<typeof serve>
+let app: ReturnType<typeof createApp>
 let base: string
 beforeAll(async () => {
-  await pg.exec(await readFile(new URL('../migrations/0001_ledger.sql', import.meta.url), 'utf8'))
+  await pg.exec(await migrationSql('0001_ledger.sql'))
+  await pg.exec(await migrationSql('0002_commercial.sql'))
   await writeFile(image, jpeg)
   model.listen(0, '127.0.0.1')
   await once(model, 'listening')
   const address = model.address()
   if (!address || typeof address === 'string') throw new Error('No upstream port')
   env.ANTIGRAVITY_BASE_URL = 'http://127.0.0.1:' + address.port + '/v1'
-  const app = createApp(db, env, 1000)
-  api = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1', overrideGlobalObjects: false })
+  app = createApp(db, env, 1000)
+  api = serve({ fetch: (incoming) => app.fetch(incoming), port: 0, hostname: '127.0.0.1', overrideGlobalObjects: false })
   await once(api, 'listening')
   const local = api.address()
   if (!local || typeof local === 'string') throw new Error('No API port')
@@ -163,6 +166,7 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 beforeEach(async () => {
+  app = createApp(db, env, 1000)
   mode = 'ok'
   upstream.length = 0
   await pg.exec('TRUNCATE credit_logs, users')
@@ -268,7 +272,14 @@ it('normalizes email, grants once, checks credentials and rejects expired or for
     expect((await direct(bad, 'forged')).status).toBe(401)
   }
   expect(await (await me(login.token)).json()).toEqual({
-    user,
+    user: {
+      ...user,
+      status: 'active',
+      plan: 'free',
+      subscriptionStatus: 'none',
+      subscriptionRenewsAt: null,
+      hasBillingCustomer: false,
+    },
     logs: [
       expect.objectContaining({
         type: 'grant',

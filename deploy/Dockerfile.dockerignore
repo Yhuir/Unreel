@@ -1,0 +1,9 @@
+.git
+**/node_modules
+**/dist
+**/.env*
+**/.DS_Store
+**/coverage
+.local-test-*
+apps/desktop
+packages/core/assets/cinematic-memories/music

@@ -1,0 +1,131 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: unreel
+      POSTGRES_USER: unreel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - ledger-data:/var/lib/postgresql/data
+    networks: [ledger]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, unreel, -d, unreel]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  unreel-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      UNREEL_JWT_SECRET: ${UNREEL_JWT_SECRET:?Set UNREEL_JWT_SECRET}
+      UNREEL_WEBHOOK_SECRET: ${UNREEL_WEBHOOK_SECRET:?Set UNREEL_WEBHOOK_SECRET}
+      UNREEL_ADMIN_SECRET: ${UNREEL_ADMIN_SECRET:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      UNREEL_LEMONSQUEEZY_WEBHOOK_SECRET: ${UNREEL_LEMONSQUEEZY_WEBHOOK_SECRET:-}
+      UNREEL_LEMONSQUEEZY_API_KEY: ${UNREEL_LEMONSQUEEZY_API_KEY:-}
+      UNREEL_BILLING_TEST_MODE: ${UNREEL_BILLING_TEST_MODE:-false}
+      UNREEL_LS_VARIANT_LITE: ${UNREEL_LS_VARIANT_LITE:-}
+      UNREEL_LS_VARIANT_PLUS: ${UNREEL_LS_VARIANT_PLUS:-}
+      UNREEL_LS_VARIANT_PRO: ${UNREEL_LS_VARIANT_PRO:-}
+      UNREEL_LS_VARIANT_MONTHLY: ${UNREEL_LS_VARIANT_MONTHLY:-}
+      UNREEL_LS_VARIANT_YEARLY: ${UNREEL_LS_VARIANT_YEARLY:-}
+      UNREEL_LS_CHECKOUT_LITE: ${UNREEL_LS_CHECKOUT_LITE:-}
+      UNREEL_LS_CHECKOUT_PLUS: ${UNREEL_LS_CHECKOUT_PLUS:-}
+      UNREEL_LS_CHECKOUT_PRO: ${UNREEL_LS_CHECKOUT_PRO:-}
+      UNREEL_LS_CHECKOUT_MONTHLY: ${UNREEL_LS_CHECKOUT_MONTHLY:-}
+      UNREEL_LS_CHECKOUT_YEARLY: ${UNREEL_LS_CHECKOUT_YEARLY:-}
+      ANTIGRAVITY_API_KEY: ${ANTIGRAVITY_API_KEY:-}
+      ANTIGRAVITY_BASE_URL: ${ANTIGRAVITY_BASE_URL:-}
+      ANTIGRAVITY_API_PROTOCOL: ${ANTIGRAVITY_API_PROTOCOL:-openai}
+      ANTIGRAVITY_MODEL_L2:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    networks: [ledger, api]
+
+  directus-db:
+    profiles: ["admin"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: directus
+      POSTGRES_PASSWORD: ${DIRECTUS_DB_ADMIN_PASSWORD:-}
+    volumes:
+      - directus-data:/var/lib/postgresql/data
+    networks: [ledger, admin]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, directus]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  directus-setup:
+    profiles: ["admin"]
+    image: postgres:17-alpine
+    depends_on:
+      unreel-api:
+        condition: service_healthy
+      directus-db:
+        condition: service_healthy
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      DIRECTUS_DB_ADMIN_PASSWORD: ${DIRECTUS_DB_ADMIN_PASSWORD:-}
+      DIRECTUS_DB_PASSWORD: ${DIRECTUS_DB_PASSWORD:-}
+      UNREEL_RO_PASSWORD: ${UNREEL_RO_PASSWORD:-}
+      DIRECTUS_SECRET: ${DIRECTUS_SECRET:-}
+      DIRECTUS_ADMIN_EMAIL: ${DIRECTUS_ADMIN_EMAIL:-}
+      DIRECTUS_ADMIN_PASSWORD: ${DIRECTUS_ADMIN_PASSWORD:-}
+      LEDGER_HOST: postgres
+      LEDGER_PORT: "5432"
+      LEDGER_DATABASE: unreel
+    volumes:
+      - ./init:/setup:ro
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        : "$${UNREEL_RO_PASSWORD:?Set UNREEL_RO_PASSWORD}"
+        : "$${DIRECTUS_DB_PASSWORD:?Set DIRECTUS_DB_PASSWORD}"
+        : "$${DIRECTUS_DB_ADMIN_PASSWORD:?Set DIRECTUS_DB_ADMIN_PASSWORD}"
+        : "$${DIRECTUS_SECRET:?Set DIRECTUS_SECRET}"
+        : "$${DIRECTUS_ADMIN_EMAIL:?Set DIRECTUS_ADMIN_EMAIL}"
+        : "$${DIRECTUS_ADMIN_PASSWORD:?Set DIRECTUS_ADMIN_PASSWORD}"
+        PGPASSWORD="$$POSTGRES_PASSWORD" psql -X -h postgres -U unreel -d unreel -f /setup/01-readonly-role.sql
+        PGPASSWORD="$$DIRECTUS_DB_ADMIN_PASSWORD" psql -X -h directus-db -U postgres -d directus -f /setup/02-directus-ledger.sql
+    networks: [ledger, admin]
+
+  directus:
+    profiles: ["admin"]
+    image: directus/directus:11.17.4
+    depends_on:
+      directus-setup:
+        condition: service_completed_successfully
+    environment:
+      SECRET: ${DIRECTUS_SECRET:-}
+      ADMIN_EMAIL: ${DIRECTUS_ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${DIRECTUS_ADMIN_PASSWORD:-}
+      PUBLIC_URL: ${DIRECTUS_PUBLIC_URL:-http://localhost:8055}
+      DB_CLIENT: pg
+      DB_HOST: directus-db
+      DB_PORT: "5432"
+      DB_DATABASE: directus
+      DB_USER: directus_app
+      DB_PASSWORD: ${DIRECTUS_DB_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${DIRECTUS_PORT:-8055}:8055"
+    networks: [admin]
+
+networks:
+  ledger:
+    internal: true
+  admin:
+  api:
+
+volumes:
+  ledger-data:
+  directus-data:

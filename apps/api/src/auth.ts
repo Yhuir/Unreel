@@ -1,5 +1,6 @@
-import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
+import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { creditLogs, users, type Database } from './db/schema.js'
 import { ApiError } from './credits.js'
@@ -45,7 +46,81 @@ export function authenticate(authorization: string | undefined, secret: string) 
   }
 }
 
-export const publicFields = { id: users.id, email: users.email, credits: users.credits }
+const identityFields = { id: users.id, email: users.email, credits: users.credits }
+export const publicFields = {
+  ...identityFields,
+  status: users.status,
+  plan: users.plan,
+  subscriptionStatus: users.subscriptionStatus,
+  subscriptionRenewsAt: users.subscriptionRenewsAt,
+  hasBillingCustomer: sql<boolean>`${users.externalCustomerId} IS NOT NULL`,
+}
+
+export async function resolveUser(db: Database, authorization: string | undefined, secret: string, lock = false) {
+  const id = authenticate(authorization, secret)
+  const query = db
+    .select({ ...publicFields, externalCustomerId: users.externalCustomerId })
+    .from(users)
+    .where(eq(users.id, id))
+  const [user] = await (lock ? query.for('share') : query)
+  if (!user) throw new ApiError(401, 'invalid_token')
+  return user
+}
+
+export function requireActive(user: { status: (typeof users.$inferSelect)['status'] }) {
+  if (user.status === 'disabled') throw new ApiError(403, 'account_disabled')
+}
+
+export function adminAuthenticator(secret: string | undefined) {
+  const digest = (value: string) => createHash('sha256').update(value).digest()
+  const expected = secret && digest('Bearer ' + secret)
+  return (authorization: string | undefined) => {
+    if (!expected) throw new ApiError(503, 'admin_unconfigured')
+    if (!timingSafeEqual(digest(authorization ?? ''), expected)) throw new ApiError(401, 'invalid_admin_secret')
+  }
+}
+
+export function authRateLimiter(trustProxy: boolean) {
+  const windowMs = 60_000
+  const capacity = 10_000
+  const attempts = new Map<string, { count: number; expires: number }>()
+  let nextSweep = 0
+  let nextCapacitySweep = 0
+  function removeExpired(now: number) {
+    let earliest = now + windowMs
+    for (const [key, value] of attempts) {
+      if (value.expires <= now) attempts.delete(key)
+      else earliest = Math.min(earliest, value.expires)
+    }
+    return earliest
+  }
+  return (email: string, forwardedFor: string | undefined) => {
+    const now = Date.now()
+    if (now >= nextSweep) {
+      removeExpired(now)
+      nextSweep = now + windowMs
+    }
+    // The nearest trusted reverse proxy appends or overwrites the client's address.
+    const ip = trustProxy ? forwardedFor?.split(',').at(-1)?.trim() : undefined
+    const limits = [{ key: 'email:' + email, max: 10 }]
+    if (ip && isIP(ip)) limits.unshift({ key: 'ip:' + ip, max: 100 })
+    for (const { key, max } of limits) {
+      const current = attempts.get(key)
+      if (current && current.expires > now) {
+        if (current.count >= max) return Math.ceil((current.expires - now) / 1000)
+        current.count++
+      } else {
+        if (!current && attempts.size >= capacity) {
+          if (now >= nextCapacitySweep) nextCapacitySweep = removeExpired(now)
+          if (attempts.size >= capacity) return Math.ceil((nextCapacitySweep - now) / 1000)
+        }
+        attempts.set(key, { count: 1, expires: now + windowMs })
+      }
+    }
+    return 0
+  }
+}
+
 export async function register(db: Database, { email, password }: z.infer<typeof credentials>) {
   const salt = randomBytes(16).toString('hex')
   const hash = await derive(password, salt)
@@ -54,7 +129,7 @@ export async function register(db: Database, { email, password }: z.infer<typeof
       .insert(users)
       .values({ email, passwordHash: salt + ':' + hash.toString('hex') })
       .onConflictDoNothing({ target: users.email })
-      .returning(publicFields)
+      .returning(identityFields)
     if (!user) throw new ApiError(409, 'email_in_use')
     await tx.insert(creditLogs).values({
       userId: user.id,
@@ -67,11 +142,15 @@ export async function register(db: Database, { email, password }: z.infer<typeof
   })
 }
 export async function login(db: Database, { email, password }: z.infer<typeof credentials>) {
-  const [row] = await db.select().from(users).where(eq(users.email, email))
+  const [row] = await db
+    .select({ ...identityFields, passwordHash: users.passwordHash, status: users.status })
+    .from(users)
+    .where(eq(users.email, email))
   const [salt, hash] = row?.passwordHash.split(':') ?? ['', '']
   const actual = await derive(password, salt!)
   const expected = row ? Buffer.from(hash!, 'hex') : Buffer.alloc(64)
   if (expected.length !== actual.length || !timingSafeEqual(actual, expected) || !row)
     throw new ApiError(401, 'invalid_credentials')
+  requireActive(row)
   return { id: row.id, email: row.email, credits: row.credits }
 }
