@@ -1,0 +1,93 @@
+name: Build Desktop Installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows x64 (.exe)
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and desktop unit tests
+        run: |
+          pnpm typecheck
+          pnpm --filter @unreel/desktop test
+
+      - name: Package Windows installer
+        run: pnpm --filter @unreel/desktop package
+
+      - name: Verify installer output
+        shell: pwsh
+        run: |
+          Get-ChildItem apps/desktop/release
+          $exe = Get-ChildItem apps/desktop/release -Filter *.exe
+          if (-not $exe) { throw "No Windows .exe installer produced" }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unreel-Windows-x64-Setup
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.blockmap
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS arm64 (.dmg)
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Package macOS DMG
+        run: pnpm --filter @unreel/desktop package
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unreel-macOS-arm64-DMG
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.blockmap
+          if-no-files-found: error
