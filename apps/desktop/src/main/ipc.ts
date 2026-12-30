@@ -1,7 +1,7 @@
 import { dialog, ipcMain, safeStorage, shell, utilityProcess, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { command, type Job, type Reply, type WorkerMessage, type WorkerRequest } from '../shared/contracts'
-import { SettingsStore } from './settings'
+import { AccountError, SettingsStore } from './settings'
 import type { MediaAccess } from './media-protocol'
 
 export function bind(
@@ -150,6 +150,10 @@ export function bind(
           if (reply.type === 'ok') output = result.filePath
           return reply
         }
+        case 'auth':
+          return { type: 'settings', settings: await settings.authenticate(request) }
+        case 'logout':
+          return { type: 'settings', settings: await settings.logout() }
         case 'save':
           return { type: 'settings', settings: await settings.save(request.value) }
         case 'clear': {
@@ -166,6 +170,9 @@ export function bind(
           return await run(request)
       }
     } catch (error) {
+      if (error instanceof AccountError) return { type: 'error', message: error.message }
+      if (request.type === 'auth' || request.type === 'logout')
+        return { type: 'error', message: '账号操作失败，请检查云端地址、网络和系统安全存储。' }
       const message =
         request.type === 'generate'
           ? '请检查导演模式、API Key 和服务地址。'

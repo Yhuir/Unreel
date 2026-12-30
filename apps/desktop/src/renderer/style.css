@@ -644,6 +644,7 @@ dialog h2 {
 dialog label {
   font-size: 13px;
 }
+.settings-content,
 dialog form,
 dialog .title-fields,
 .settings-part {
@@ -651,6 +652,13 @@ dialog .title-fields,
   flex-direction: column;
   gap: 16px;
   margin-top: 17px;
+}
+.settings-content form {
+  margin-top: 0;
+}
+.settings-content form[method="post"] span {
+  color: var(--muted);
+  font-size: 12px;
 }
 dialog label input,
 dialog label select {

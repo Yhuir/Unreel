@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, Check, Clapperboard, Music2 } from 'lucide-react'
 import type { Options } from '../shared/contracts'
-import { grades, music, perform, update, useProject } from './store'
+import { grades, music, perform, send, update, useProject } from './store'
 
 type Card = NonNullable<Options['titleCard']>
 export function TitleFields({ card, onChange }: { card: Card; onChange: (next: Card) => void }) {
@@ -52,8 +52,21 @@ const tiers = [
   [120, '标准', '约 2 分钟', 25],
   [210, '长片', '约 3.5 分钟', 45],
 ] as const
-export function Direct() {
-  const { library, film } = useProject()
+export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
+  const { library, film, credits, task } = useProject()
+  const [cloud, setCloud] = useState(false)
+  useEffect(() => {
+    if (settingsOpen || task) return
+    let current = true
+    void send({ type: 'settings' }).then((reply) => {
+      if (!current || reply.type !== 'settings') return
+      setCloud(reply.settings.director === 'cloud')
+      update({ credits: reply.settings.account?.credits })
+    })
+    return () => {
+      current = false
+    }
+  }, [settingsOpen, task])
   const clips = library.clips.filter((c) => c.mark !== 'exclude')
   const [gradeId, grade] = useState<Options['gradeId']>(film?.plan.gradeId ?? 'natural-film')
   const [musicTrackId, track] = useState<Options['musicTrackId']>(film?.plan.musicTrackId ?? 'shoreline')
@@ -98,7 +111,14 @@ export function Direct() {
           </div>
         </fieldset>
         <fieldset>
-          <legend>成片时长</legend>
+          <legend>
+            成片时长
+            {cloud && (
+              <small role="status">
+                　云端 · {credits === undefined ? '请在设置中检查账号' : '剩余 ' + credits + ' 积分'}
+              </small>
+            )}
+          </legend>
           <div className="three">
             {tiers.map(([seconds, name, length, cost]) => (
               <button

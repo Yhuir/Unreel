@@ -59,3 +59,25 @@ it.each(['{bad json', '{"director":"unknown"}'])(
     expect((await settings.read()).hasKey).toBe(false)
   },
 )
+
+it('refuses to reuse a cloud session if the saved address is tampered with', async () => {
+  const file = join(dir, 'binding')
+  const store = new SettingsStore(file, vault)
+  const url = 'https://gateway.example'
+  const session = await vault.encryptStringAsync(JSON.stringify({ url, token: 'private-token' }))
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...prefs,
+      director: 'cloud',
+      cloud: 'https://other.example',
+      session: session.toString('base64'),
+    }),
+  )
+  await expect(store.connection()).rejects.toThrow('地址')
+  const settings = await store.read()
+  expect(settings.accountError).toContain('地址')
+  expect(JSON.stringify(settings)).not.toContain('private-token')
+  await store.logout()
+  await expect(store.connection()).rejects.toThrow('登录')
+})

@@ -57,7 +57,7 @@ function App() {
       {page === 1 ? (
         <Ingest />
       ) : page === 2 && eligible ? (
-        <Direct />
+        <Direct settingsOpen={settings} />
       ) : film ? (
         <Screen key={film.url} film={film} />
       ) : (

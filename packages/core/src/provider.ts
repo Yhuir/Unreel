@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import {
+  CloudRequestSchema,
+  cloudTiers,
+  type CloudRequest,
   EditPlanSchema,
   type Director,
   type EditPlan,
@@ -10,7 +13,15 @@ import {
 } from './contracts.js'
 import { cinematicMemories as pack } from './style-pack.js'
 
+type Upstream = Exclude<Director, 'local' | 'cloud'>
+export interface CloudConnection {
+  url: string
+  token: string
+  idempotencyKey: string
+}
 export interface DirectOptions {
+  cloud?: CloudConnection
+  onCredits?: (credits: number) => void
   director?: Director
   durationSec?: number
   title?: string
@@ -23,14 +34,17 @@ export interface DirectOptions {
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
 }
-export function selectDirector(env = process.env): Director {
+export function selectDirector(env = process.env): Upstream {
   if (env.ANTIGRAVITY_API_KEY) return 'antigravity'
   if (env.GEMINI_API_KEY) return 'gemini'
   if (env.OPENAI_API_KEY) return 'openai'
   throw new Error('No director key configured. Choose --director local for offline editing.')
 }
 
-export function validatePlan(input: unknown, catalog: MediaCatalog) {
+export function validatePlan(
+  input: unknown,
+  catalog: { assets: Pick<MediaAsset, 'id' | 'mark' | 'durationSec' | 'fps'>[] },
+) {
   const plan = EditPlanSchema.parse(input)
   const assets = new Map(catalog.assets.filter((a) => a.mark !== 'exclude').map((a) => [a.id, a]))
   const slots = new Set<string>()
@@ -172,7 +186,22 @@ const geminiResponse = z.object({
     )
     .min(1),
 })
-function connection(director: Exclude<Director, 'local'>, env: NodeJS.ProcessEnv) {
+function apiBase(base: string) {
+  const url = new URL(base)
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !(
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    )
+  )
+    throw new Error('Expected HTTPS API base or local test server')
+  return url.href.replace(/\/$/, '')
+}
+function connection(director: Upstream, env: NodeJS.ProcessEnv) {
   const prefix = director.toUpperCase()
   const key = env[prefix + '_API_KEY']?.trim()
   if (!key) throw new Error('Missing ' + prefix + '_API_KEY')
@@ -188,37 +217,29 @@ function connection(director: Exclude<Director, 'local'>, env: NodeJS.ProcessEnv
         ? 'https://api.openai.com/v1'
         : 'https://generativelanguage.googleapis.com/v1beta')
   if (!base) throw new Error('Missing ANTIGRAVITY_BASE_URL')
-  const url = new URL(base)
-  if (
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    !(
-      url.protocol === 'https:' ||
-      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
-    )
-  )
-    throw new Error('Expected HTTPS API base or local test server')
   const model =
     env[prefix + '_MODEL_L2'] ??
     env[prefix + '_MODEL'] ??
     (protocol === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4.1-mini')
-  return { base: url.href.replace(/\/$/, ''), protocol, key, model, first: env[prefix + '_MODEL_L1'] }
+  return { base: apiBase(base), protocol, key, model, first: env[prefix + '_MODEL_L1'] }
+}
+async function thumbnails(assets: MediaAsset[], o: DirectOptions) {
+  return Promise.all(
+    assets.map(async (a) => (await readFile(a.thumbnail, { signal: o.signal })).toString('base64')),
+  )
 }
 async function request(
   c: ReturnType<typeof connection>,
   model: string,
   prompt: string,
-  assets: MediaAsset[],
-  o: DirectOptions,
+  images: string[],
+  o: DirectOptions | { signal: AbortSignal; managed: true },
 ): Promise<unknown> {
+  const managed = 'managed' in o
+  const retries = managed ? 0 : 2
   const gemini = c.protocol === 'gemini'
   const endpoint =
     c.base + (gemini ? '/models/' + encodeURIComponent(model) + ':generateContent' : '/chat/completions')
-  const images = await Promise.all(
-    assets.map(async (a) => (await readFile(a.thumbnail, { signal: o.signal })).toString('base64')),
-  )
   const body = JSON.stringify(
     gemini
       ? {
@@ -255,20 +276,23 @@ async function request(
   else headers.Authorization = 'Bearer ' + c.key
   for (let attempt = 0; ; attempt++) {
     o.signal?.throwIfAborted()
-    const timeout = AbortSignal.timeout(o.timeoutMs ?? 60000)
-    const signal = o.signal ? AbortSignal.any([timeout, o.signal]) : timeout
+    const timeout = managed ? o.signal : AbortSignal.timeout(o.timeoutMs ?? 60000)
+    const signal = !managed && o.signal ? AbortSignal.any([timeout, o.signal]) : timeout
     let response: Response, raw: string
     try {
       response = await fetch(endpoint, { method: 'POST', redirect: 'error', body, headers, signal })
       raw = await response.text()
     } catch {
       o.signal?.throwIfAborted()
-      if (attempt >= 2) throw new Error(timeout.aborted ? 'Director timeout' : 'Director network error')
+      if (attempt >= retries) throw new Error(timeout.aborted ? 'Director timeout' : 'Director network error')
       await delay(200 * 2 ** attempt, undefined, { signal: o.signal })
       continue
     }
     if (!response.ok) {
-      if (attempt < 2 && (response.status === 429 || response.status === 408 || response.status >= 500)) {
+      if (
+        attempt < retries &&
+        (response.status === 429 || response.status === 408 || response.status >= 500)
+      ) {
         const seconds = Number(response.headers.get('retry-after'))
         await delay(Math.min(5000, seconds > 0 ? seconds * 1000 : 200 * 2 ** attempt), undefined, {
           signal: o.signal,
@@ -299,37 +323,35 @@ function describe(assets: MediaAsset[]) {
   const days = new Map(
     [...new Set(assets.map((a) => a.capturedAt.slice(0, 10)))].map((day, i) => [day, i + 1]),
   )
-  return JSON.stringify(
-    assets.map(
-      ({
-        id,
-        durationSec,
-        fps,
-        mark,
-        brightness,
-        sharpness,
-        motion,
-        audioActivity,
-        bestSec,
-        capturedAt,
-        width,
-        height,
-        voiceEnergySec,
-      }) => ({
-        orientation: height > width ? 'portrait' : 'landscape',
-        voiceSegmentCount: voiceEnergySec.length,
-        id,
-        durationSec,
-        fps,
-        mark,
-        brightness,
-        sharpness,
-        motion,
-        audioActivity,
-        bestSec,
-        day: days.get(capturedAt.slice(0, 10)),
-      }),
-    ),
+  return assets.map(
+    ({
+      id,
+      durationSec,
+      fps,
+      mark,
+      brightness,
+      sharpness,
+      motion,
+      audioActivity,
+      bestSec,
+      capturedAt,
+      width,
+      height,
+      voiceEnergySec,
+    }) => ({
+      orientation: height > width ? 'portrait' : 'landscape',
+      voiceSegmentCount: voiceEnergySec.length,
+      id,
+      durationSec,
+      fps,
+      mark,
+      brightness,
+      sharpness,
+      motion,
+      audioActivity,
+      bestSec,
+      day: days.get(capturedAt.slice(0, 10)),
+    }),
   )
 }
 // Preserve chronology after keeping locked clips and selecting distinct moments first.
@@ -349,12 +371,7 @@ function shortlist(assets: MediaAsset[]) {
   return assets.filter((a) => chosen.has(a))
 }
 
-async function online(
-  assets: MediaAsset[],
-  director: Exclude<Director, 'local'>,
-  duration: number,
-  o: DirectOptions,
-) {
+async function online(assets: MediaAsset[], director: Upstream, duration: number, o: DirectOptions) {
   const c = connection(director, o.env ?? process.env)
   let candidates = assets
   if (c.first || assets.length > 24) {
@@ -364,16 +381,21 @@ async function online(
       const prompt =
         pack.instruction +
         '\nSelect highlights. Use an empty list if none qualify. Return only JSON {"clipIds":["id",...]}. Images follow list order. ' +
-        describe(batch)
+        JSON.stringify(describe(batch))
       const { clipIds } = z
         .object({ clipIds: z.array(z.string()) })
-        .parse(await request(c, c.first ?? c.model, prompt, batch, o))
+        .parse(await request(c, c.first ?? c.model, prompt, await thumbnails(batch, o), o))
       if (clipIds.some((id) => !batch.some((a) => a.id === id))) throw new Error('Unknown shortlist clip')
       candidates.push(...batch.filter((a) => clipIds.includes(a.id) || a.mark === 'must_keep'))
     }
   }
   candidates = shortlist(candidates)
-  const prompt = [
+  const prompt = planPrompt(describe(candidates), duration, o)
+  const images = await thumbnails(candidates.slice(0, 24), o)
+  return validatePlan(await request(c, c.model, prompt, images, o), { assets: candidates })
+}
+function planPrompt(clips: unknown[], duration: number, o: DirectOptions) {
+  return [
     pack.instruction,
     'Images correspond to the first 24 candidates. Any remaining locked clips are metadata only.',
     "Choose the user's requested format, track and grade where given. Keep cuts on musical beats, particularly through the climax.",
@@ -387,11 +409,93 @@ async function online(
       gradeId: o.gradeId,
       musicTrackId: o.musicTrackId,
     }),
-    describe(candidates),
+    JSON.stringify(clips),
   ].join('\n')
-  // More than 24 locked clips still receive metadata, never an oversized image request.
-  const images = candidates.slice(0, 24)
-  return validatePlan(await request(c, c.model, prompt, images, o), { directory: '', assets: candidates })
+}
+
+// Server entry point. Only validated summaries and bytes cross this boundary.
+// A paid request gets one bounded attempt, with no implicit model fallback.
+export function prepareCloudDirector(env: NodeJS.ProcessEnv) {
+  const c = connection(selectDirector(env), env)
+  if (!c.model.trim()) throw new Error('Missing director model')
+  return async function directCloudRequest(input: CloudRequest, signal: AbortSignal) {
+    const { clips, thumbnails, durationSec, gradeId, musicTrackId, targetFps, aspectRatio, title } = input
+    const format = { gradeId, musicTrackId, targetFps, aspectRatio }
+    const prompt = planPrompt(clips, durationSec, format)
+    const result = await request(c, c.model, prompt, thumbnails, { signal, managed: true })
+    const plan = validatePlan(result, { assets: clips })
+    const output = validatePlan(
+      {
+        ...plan,
+        ...format,
+        title: title ? { templateId: 'minimal-opening', primaryText: title } : undefined,
+      },
+      { assets: clips },
+    )
+    if (JSON.stringify(output).includes(c.key)) throw new Error('Unsafe model output')
+    return output
+  }
+}
+
+export class CloudError extends Error {
+  constructor(
+    readonly status: number,
+    readonly refunded = false,
+  ) {
+    super('Cloud director HTTP ' + status)
+  }
+}
+async function cloudPlan(assets: MediaAsset[], duration: number, o: DirectOptions) {
+  if (!o.cloud?.token) throw new CloudError(401)
+  const { url, token, idempotencyKey } = o.cloud
+  const endpoint = apiBase(url) + '/v1/ai/direct'
+  const candidates = shortlist(assets)
+  const body = CloudRequestSchema.safeParse({
+    idempotencyKey,
+    tier: Object.entries(cloudTiers).find(([, v]) => v.durationSec === duration)?.[0],
+    durationSec: duration,
+    stylePackId: pack.id,
+    gradeId: o.gradeId ?? 'natural-film',
+    musicTrackId: o.musicTrackId ?? 'postcards',
+    aspectRatio:
+      o.aspectRatio ??
+      (candidates.filter((a) => a.height > a.width).length > candidates.length / 2 ? '9:16' : '16:9'),
+    targetFps: o.targetFps ?? 30,
+    title: o.title ?? null,
+    clips: describe(candidates),
+    thumbnails: await thumbnails(candidates.slice(0, 24), o),
+  })
+  if (!body.success) throw new CloudError(400)
+  const timeout = AbortSignal.timeout(o.timeoutMs ?? 75000)
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    redirect: 'error',
+    signal: o.signal ? AbortSignal.any([timeout, o.signal]) : timeout,
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body.data),
+  }).catch(() => {
+    o.signal?.throwIfAborted()
+    throw new CloudError(0)
+  })
+  // A proxy can also return a 502/504. Only the ledger can confirm a refund.
+  let payload: unknown
+  try {
+    payload = await response.json()
+  } catch {
+    o.signal?.throwIfAborted()
+    throw new CloudError(response.status)
+  }
+  if (!response.ok) {
+    const refunded = z
+      .object({ error: z.enum(['director_failed_refunded', 'director_timeout_refunded']) })
+      .safeParse(payload)
+    throw new CloudError(response.status, refunded.success)
+  }
+  const result = z.strictObject({ plan: EditPlanSchema, credits: z.int().nonnegative() }).safeParse(payload)
+  if (!result.success) throw new CloudError(0)
+  const plan = validatePlan(result.data.plan, { assets: candidates })
+  o.onCredits?.(result.data.credits)
+  return plan
 }
 export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {}): Promise<EditPlan> {
   o.signal?.throwIfAborted()
@@ -402,7 +506,12 @@ export async function directEditPlan(catalog: MediaCatalog, o: DirectOptions = {
     .parse(o.durationSec ?? 50)
   const assets = catalog.assets.filter((a) => a.mark !== 'exclude')
   if (!assets.length) throw new Error('No eligible clips')
-  const plan = director === 'local' ? local(assets, duration, o) : await online(assets, director, duration, o)
+  const plan =
+    director === 'local'
+      ? local(assets, duration, o)
+      : director === 'cloud'
+        ? await cloudPlan(assets, duration, o)
+        : await online(assets, director, duration, o)
   o.signal?.throwIfAborted()
   return validatePlan(
     {

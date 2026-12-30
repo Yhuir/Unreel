@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Check, LockKeyhole, X } from 'lucide-react'
-import type { Preferences, Settings } from '../shared/contracts'
+import type { Command, Preferences, Settings } from '../shared/contracts'
 import { perform, send, useProject } from './store'
 
 export function Modal({ name, close, children }: { name: string; close?: () => void; children: ReactNode }) {
@@ -33,6 +33,8 @@ export function Modal({ name, close, children }: { name: string; close?: () => v
   )
 }
 export function SettingsPanel({ close }: { close: () => void }) {
+  const [register, setRegister] = useState(false)
+  const formId = useId()
   const [initial, setInitial] = useState<Settings>()
   const [prefs, setPrefs] = useState<Preferences>()
   const [key, setKey] = useState<string>()
@@ -55,106 +57,203 @@ export function SettingsPanel({ close }: { close: () => void }) {
       wait(false)
     })()
   }, [])
+  async function changeAccount(request: Extract<Command, { type: 'auth' | 'logout' }>) {
+    wait(true)
+    warn('')
+    const reply = await send(request)
+    if (reply.type === 'settings') {
+      setInitial(reply.settings)
+      if (request.type === 'auth')
+        setPrefs((current) => current && { ...current, cloud: reply.settings.cloud })
+    } else if (reply.type === 'error') warn(reply.message)
+    wait(false)
+  }
+  const signedIn = initial?.hasSession && initial.cloud === prefs?.cloud
   const invalidate = initial?.hasKey && (prefs?.base !== initial.base || prefs?.protocol !== initial.protocol)
   return (
-    <Modal name="设置" close={close}>
+    <Modal name="设置" close={busy && initial ? undefined : close}>
       {prefs && initial && (
-        <form
-          autoComplete="off"
-          onSubmit={async (event) => {
-            event.preventDefault()
-            wait(true)
-            const result = await send({ type: 'save', value: { ...prefs, key, clearKey } })
-            wait(false)
-            if (result.type === 'settings') close()
-            if (result.type === 'error') warn(result.message)
-          }}
-        >
-          {initial.damaged && (
-            <p role="alert">设置文件损坏。保存将用当前配置覆盖原文件，取消可保留原文件。</p>
-          )}
-          <label>
-            导演模式
-            <select
-              value={prefs.director}
-              onChange={(e) => setPrefs({ ...prefs, director: e.target.value as Preferences['director'] })}
-            >
-              <option value="local">本地 · 离线制作</option>
-              <option value="antigravity">Antigravity</option>
-              <option value="openai">OpenAI</option>
-              <option value="gemini">Gemini</option>
-            </select>
-          </label>
-          {['openai', 'gemini'].includes(prefs.director) && (
-            <p>从系统环境变量读取 {prefs.director.toUpperCase()}_API_KEY。</p>
-          )}
-          <section className="settings-part">
-            <div className="flex justify-between items-center">
-              <strong>Antigravity</strong>
-              <span className="flex items-center gap-1">
-                <LockKeyhole size={14} />
-                {initial.secure ? '系统加密存储' : '安全存储不可用，无法保存密钥'}
-              </span>
-            </div>
-            <label>
-              API Key
-              <input
-                type="password"
-                autoComplete="new-password"
-                disabled={!initial.secure || clearKey}
-                placeholder={
-                  clearKey ? '保存后清除密钥' : initial.hasKey ? '已加密保存，留空保持不变' : '输入密钥'
-                }
-                value={key ?? ''}
-                onChange={(e) => setKey(e.target.value.trim() || undefined)}
-              />
-            </label>
-            {initial.hasKey && (
-              <button
-                type="button"
-                className="quiet"
-                onClick={() => {
-                  setClearKey(!clearKey)
-                  setKey(undefined)
-                }}
-              >
-                {clearKey ? '撤销清除' : '清除已存密钥'}
-              </button>
+        <div className="settings-content">
+          <form
+            id={formId}
+            aria-label="制作设置"
+            autoComplete="off"
+            onSubmit={async (event) => {
+              event.preventDefault()
+              wait(true)
+              const result = await send({ type: 'save', value: { ...prefs, key, clearKey } })
+              wait(false)
+              if (result.type === 'settings') close()
+              if (result.type === 'error') warn(result.message)
+            }}
+          >
+            {initial.damaged && (
+              <p role="alert">设置文件损坏。保存将用当前配置覆盖原文件，取消可保留原文件。</p>
             )}
-            {invalidate && !key && <p>更改地址或协议会移除旧密钥，请重新输入。</p>}
-            <div className="flex gap-3">
-              <label className="grow">
-                Base URL
+            <label>
+              导演模式
+              <select
+                value={prefs.director}
+                onChange={(e) => setPrefs({ ...prefs, director: e.target.value as Preferences['director'] })}
+              >
+                <option value="local">本地 · 离线制作</option>
+                {(prefs.cloud || prefs.director === 'cloud') && <option value="cloud">云端账号</option>}
+                <option value="antigravity">Antigravity</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Gemini</option>
+              </select>
+            </label>
+            {['openai', 'gemini'].includes(prefs.director) && (
+              <p>从系统环境变量读取 {prefs.director.toUpperCase()}_API_KEY。</p>
+            )}
+            <section className="settings-part">
+              <div className="flex justify-between items-center">
+                <strong>Antigravity</strong>
+                <span className="flex items-center gap-1">
+                  <LockKeyhole size={14} />
+                  {initial.secure ? '系统加密存储' : '安全存储不可用，无法保存密钥'}
+                </span>
+              </div>
+              <label>
+                API Key
                 <input
-                  type="url"
-                  value={prefs.base}
-                  placeholder="https://…"
-                  onChange={(e) => setPrefs({ ...prefs, base: e.target.value })}
+                  type="password"
+                  autoComplete="new-password"
+                  disabled={!initial.secure || clearKey}
+                  placeholder={
+                    clearKey ? '保存后清除密钥' : initial.hasKey ? '已加密保存，留空保持不变' : '输入密钥'
+                  }
+                  value={key ?? ''}
+                  onChange={(e) => setKey(e.target.value.trim() || undefined)}
                 />
               </label>
-              <label>
-                Protocol
-                <select
-                  value={prefs.protocol}
-                  onChange={(e) =>
-                    setPrefs({ ...prefs, protocol: e.target.value as Preferences['protocol'] })
-                  }
+              {initial.hasKey && (
+                <button
+                  type="button"
+                  className="quiet"
+                  onClick={() => {
+                    setClearKey(!clearKey)
+                    setKey(undefined)
+                  }}
                 >
-                  <option value="openai">OpenAI</option>
-                  <option value="gemini">Gemini</option>
-                </select>
+                  {clearKey ? '撤销清除' : '清除已存密钥'}
+                </button>
+              )}
+              {invalidate && !key && <p>更改地址或协议会移除旧密钥，请重新输入。</p>}
+              <div className="flex gap-3">
+                <label className="grow">
+                  Base URL
+                  <input
+                    type="url"
+                    value={prefs.base}
+                    placeholder="https://…"
+                    onChange={(e) => setPrefs({ ...prefs, base: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Protocol
+                  <select
+                    value={prefs.protocol}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, protocol: e.target.value as Preferences['protocol'] })
+                    }
+                  >
+                    <option value="openai">OpenAI</option>
+                    <option value="gemini">Gemini</option>
+                  </select>
+                </label>
+              </div>
+              <label>
+                云端 API URL
+                <input
+                  type="url"
+                  placeholder="选填"
+                  disabled={busy}
+                  value={prefs.cloud}
+                  onChange={(e) => setPrefs({ ...prefs, cloud: e.target.value })}
+                />
               </label>
-            </div>
-            <label>
-              云端 API URL
-              <input
-                type="url"
-                placeholder="选填"
-                value={prefs.cloud}
-                onChange={(e) => setPrefs({ ...prefs, cloud: e.target.value })}
-              />
-            </label>
-          </section>
+            </section>
+          </form>
+          {prefs.cloud &&
+            (signedIn ? (
+              <div className="flex items-center justify-between gap-3">
+                <p role="status" className="break-all">
+                  {initial.account
+                    ? initial.account.email + ' · 剩余 ' + initial.account.credits + ' 积分'
+                    : initial.accountError}
+                </p>
+                <button
+                  type="button"
+                  className="quiet shrink-0"
+                  disabled={busy}
+                  onClick={() => changeAccount({ type: 'logout' })}
+                >
+                  退出
+                </button>
+              </div>
+            ) : (
+              <form
+                key={prefs.cloud}
+                aria-label="云端账号"
+                method="post"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const data = new FormData(event.currentTarget)
+                  void changeAccount({
+                    type: 'auth',
+                    action: register ? 'register' : 'login',
+                    cloud: prefs.cloud,
+                    email: String(data.get('email')),
+                    password: String(data.get('password')),
+                  })
+                }}
+              >
+                <div className="flex gap-3">
+                  <label className="min-w-0 grow" htmlFor={formId + '-email'}>
+                    邮箱
+                    <input
+                      id={formId + '-email'}
+                      type="email"
+                      name="email"
+                      autoComplete="username"
+                      required
+                      maxLength={254}
+                      disabled={busy}
+                      spellCheck={false}
+                    />
+                  </label>
+                  <label className="min-w-0 grow" htmlFor={formId + '-password'}>
+                    密码 · 至少 8 位
+                    <input
+                      id={formId + '-password'}
+                      type="password"
+                      name="password"
+                      autoComplete={register ? 'new-password' : 'current-password'}
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      disabled={busy}
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span>登录或注册后即保存云端地址</span>
+                  <button
+                    className="quiet"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setRegister(!register)}
+                  >
+                    {register ? '去登录' : '去注册'}
+                  </button>
+                  <button className="secondary" type="submit" disabled={busy || !initial.secure}>
+                    {register ? '注册' : '登录'}
+                  </button>
+                </div>
+              </form>
+            ))}
+          {initial.hasSession && prefs.cloud !== initial.cloud && <p>变更云端地址将退出原账号。</p>}
           <section className="settings-part">
             <div className="flex justify-between items-center">
               <strong>
@@ -183,14 +282,14 @@ export function SettingsPanel({ close }: { close: () => void }) {
             {confirm && <p>将清除所有项目的标记、预览和缩略图。原片与已导出的视频会保留。</p>}
           </section>
           <div className="actions">
-            <button type="button" className="quiet" onClick={close}>
+            <button type="button" className="quiet" disabled={busy} onClick={close}>
               取消
             </button>
-            <button className="primary" disabled={busy}>
+            <button form={formId} type="submit" className="primary" disabled={busy}>
               保存设置
             </button>
           </div>
-        </form>
+        </div>
       )}
       {warning && <p role="alert">{warning}</p>}
     </Modal>

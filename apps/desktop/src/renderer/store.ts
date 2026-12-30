@@ -9,6 +9,7 @@ type Request = Parameters<Bridge['send']>[0]
 type Task = 'pick' | 'generate' | 'edit' | 'export'
 type State = {
   page: 1 | 2 | 3
+  credits?: number
   library: Library
   film?: Film
   task?: Task
@@ -35,7 +36,8 @@ function ordered<T>(action: () => Promise<T>) {
 }
 
 export function receive(event: Update) {
-  if (event.type === 'reset') {
+  if (event.type === 'credits') update({ credits: event.credits })
+  else if (event.type === 'reset') {
     generation++
     update({ ...empty, error: event.message }, true)
   } else if (event.type === 'thumbnail')

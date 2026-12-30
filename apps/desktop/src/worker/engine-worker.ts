@@ -144,6 +144,8 @@ const listen = controller(async (job, cache, signal) => {
       ...job.options,
       director: job.director,
       env: job.env,
+      cloud: job.cloud,
+      onCredits: (credits) => send({ type: 'credits', credits }),
       project,
       signal,
       out: preview,

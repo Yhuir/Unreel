@@ -122,7 +122,7 @@ export const QualityReportSchema = MeasurementsSchema.safeExtend({
   lookPassed: z.literal(true),
 })
 export type QualityReport = z.infer<typeof QualityReportSchema>
-export const DirectorSchema = z.enum(['antigravity', 'gemini', 'openai', 'local'])
+export const DirectorSchema = z.enum(['antigravity', 'gemini', 'openai', 'local', 'cloud'])
 export type Director = z.infer<typeof DirectorSchema>
 export const UnreelProjectStateSchema = z.object({
   version: z.literal(1),
@@ -134,3 +134,62 @@ export const UnreelProjectStateSchema = z.object({
   quality: QualityReportSchema.optional(),
 })
 export type UnreelProjectState = z.infer<typeof UnreelProjectStateSchema>
+
+export const cloudTiers = {
+  short: { durationSec: 50, credits: 10 },
+  standard: { durationSec: 120, credits: 25 },
+  long: { durationSec: 210, credits: 45 },
+} as const
+export type CloudTier = keyof typeof cloudTiers
+const publicId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+const summary = z.strictObject({
+  id: publicId,
+  durationSec: positive,
+  fps: positive,
+  mark: z.enum(['auto', 'must_keep']),
+  orientation: z.enum(['portrait', 'landscape']),
+  voiceSegmentCount: z.int().nonnegative(),
+  day: int,
+  brightness: unit,
+  sharpness: unit,
+  motion: unit,
+  audioActivity: unit,
+  bestSec: seconds,
+})
+const thumbnail = z.base64().refine((value) => {
+  const jpeg = Buffer.from(value, 'base64')
+  // Scanner emits metadata-free MJPEG. Reject EXIF/XMP (APP1), including GPS.
+  return (
+    jpeg.length >= 4 &&
+    jpeg.readUInt16BE(0) === 0xffd8 &&
+    jpeg.readUInt16BE(jpeg.length - 2) === 0xffd9 &&
+    !jpeg.includes(Buffer.from([0xff, 0xe1]))
+  )
+})
+export const CloudRequestSchema = z
+  .strictObject({
+    idempotencyKey: publicId,
+    tier: z.enum(['short', 'standard', 'long']),
+    stylePackId: z.literal('cinematic-memories'),
+    gradeId: grade,
+    musicTrackId: trackId,
+    aspectRatio: aspect,
+    targetFps: fps,
+    durationSec: positive,
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(28)
+      .regex(/^[^/\\]+$/)
+      .nullable(),
+    clips: z.array(summary).min(2).max(5000),
+    thumbnails: z.array(thumbnail).min(2).max(24),
+  })
+  .refine(
+    (v) =>
+      cloudTiers[v.tier].durationSec === v.durationSec &&
+      v.thumbnails.length === Math.min(v.clips.length, 24) &&
+      new Set(v.clips.map((clip) => clip.id)).size === v.clips.length,
+  )
+export type CloudRequest = z.infer<typeof CloudRequestSchema>

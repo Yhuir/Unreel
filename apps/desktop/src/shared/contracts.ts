@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { EditPlan } from '@unreel/core'
+import type { CloudConnection, EditPlan } from '@unreel/core'
 
 const id = z.string().min(1).max(128)
 const grade = z.enum(['natural-film', 'warm-nostalgia', 'crisp-urban'])
@@ -44,13 +44,28 @@ const endpoint = z
     )
   })
 export const preferences = z.strictObject({
-  director: z.enum(['local', 'antigravity', 'openai', 'gemini']),
+  director: z.enum(['local', 'antigravity', 'openai', 'gemini', 'cloud']),
   base: endpoint,
   protocol: z.enum(['openai', 'gemini']),
   cloud: endpoint,
 })
 export type Preferences = z.infer<typeof preferences>
-export type Settings = Preferences & { hasKey: boolean; secure: boolean; damaged?: true }
+export const account = z.object({ id: z.uuid(), email: z.email(), credits: z.int().nonnegative() })
+export type Settings = Preferences & {
+  hasKey: boolean
+  secure: boolean
+  damaged?: true
+  hasSession?: true
+  account?: z.infer<typeof account>
+  accountError?: string
+}
+export const signIn = z.strictObject({
+  type: z.literal('auth'),
+  action: z.enum(['register', 'login']),
+  cloud: endpoint.refine(Boolean),
+  email: z.string().trim().max(254).pipe(z.email()),
+  password: z.string().min(8).max(128),
+})
 const secret = z.string().trim().max(8192)
 const save = preferences.extend({ key: secret.optional(), clearKey: z.boolean().optional() })
 export type Save = z.infer<typeof save>
@@ -65,6 +80,8 @@ export const command = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('cancel') }),
   z.strictObject({ type: z.literal('reveal') }),
   z.strictObject({ type: z.literal('settings') }),
+  signIn,
+  z.strictObject({ type: z.literal('logout') }),
   z.strictObject({ type: z.literal('save'), value: save }),
   z.strictObject({ type: z.literal('size') }),
   z.strictObject({ type: z.literal('clear') }),
@@ -87,6 +104,7 @@ export type Progress = {
 }
 export type Update =
   | Progress
+  | { type: 'credits'; credits: number }
   | { type: 'reset'; message: string }
   | { type: 'thumbnail'; clip: Clip; done: number; total: number }
 export type Reply =
@@ -104,7 +122,13 @@ export type Bridge = {
 export type Job =
   | Extract<Command, { type: 'mark' | 'edit' | 'clear' | 'size' }>
   | { type: 'scan'; sources: string[] }
-  | { type: 'generate'; options: Options; director: Preferences['director']; env: NodeJS.ProcessEnv }
+  | {
+      type: 'generate'
+      options: Options
+      director: Preferences['director']
+      cloud?: CloudConnection
+      env: NodeJS.ProcessEnv
+    }
   | { type: 'export'; out: string; resolution: '1080p' | '4k' }
 export type WorkerRequest = { type: 'run'; job: Job; cache: string } | { type: 'cancel' }
 export type WorkerMessage =
