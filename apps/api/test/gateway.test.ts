@@ -11,7 +11,7 @@ import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { directEditPlan, type CloudRequest } from '@unreel/core'
+import { directEditPlan, PlanFields, type CloudRequest } from '@unreel/core'
 import { catalog, photoReuseCases, plan } from '../../../packages/core/test/fixtures.js'
 import { SettingsStore } from '../../desktop/src/main/settings.js'
 import { createApp } from '../src/routes.js'
@@ -133,7 +133,9 @@ const model = createServer(async (req, res) => {
           ? { ...plan, shots: plan.shots.map((s) => ({ ...s, outSec: 100 })) }
           : mode === 'echo'
             ? { ...plan, shots: plan.shots.map((s, i) => ({ ...s, slotId: env.ANTIGRAVITY_API_KEY + i })) }
-            : (photoReuse?.edit ?? plan)
+            : mode === 'scene-mismatch'
+              ? { ...plan, scenePreset: 'daily-journal' }
+              : (photoReuse?.edit ?? plan)
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }))
 })
 let api: ReturnType<typeof serve>
@@ -622,6 +624,41 @@ it('projects v2 upstream output to a strict old client and transmits v2 preferen
   const prompt = JSON.parse(upstream[1]!.body).messages[0].content[0].text as string
   expect(prompt).toContain('"allowSplits":false')
   expect(prompt).toContain('"windThreshold":0.45')
+})
+
+it('preserves strict legacy responses and applies a new scene across the desktop cloud request', async () => {
+  mode = 'scene-mismatch'
+  const { token, user } = await register()
+  const legacy = await direct(token, 'legacy-scene')
+  expect(legacy.status).toBe(200)
+  const legacyReply = await legacy.json()
+  expect(PlanFields.omit({ scenePreset: true }).parse(legacyReply.plan)).toEqual(plan)
+  expect(legacyReply.plan).not.toHaveProperty('scenePreset')
+  expect(legacyReply.credits).toBe(0)
+
+  await webhook(orders(user.id))
+  const mixed = {
+    ...catalog,
+    assets: catalog.assets.map((a) => ({ ...a, thumbnail: image, ...(a.id === 'b' && { kind: 'photo' as const }) })),
+  }
+  const response = await directEditPlan(mixed, {
+    director: 'cloud',
+    scenePreset: 'cafe-food',
+    cloud: { url: base, token, idempotencyKey: 'cafe-scene' },
+  })
+  expect(response).toMatchObject({
+    scenePreset: 'cafe-food',
+    gradeId: 'warm-caramel',
+    musicTrackId: 'coexistenz',
+    copyMode: 'editorial',
+    previewHook: false,
+  })
+  const prompt: string = JSON.parse(upstream[1]!.body).messages[0].content[0].text
+  expect(prompt).toContain('"scenePreset":"cafe-food"')
+  expect(prompt).toContain('Follow preparation through serving')
+  expect(prompt).toContain('## Photo rhythm')
+  expect(prompt).toContain('magazine-splits')
+  expect(prompt).toContain('typography-and-copy')
 })
 
 it('charges normally for ignored invalid companions on v1 and split-disabled requests, refunding enabled splits', async () => {

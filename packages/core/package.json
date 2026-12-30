@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "exports": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./editorial-rules": "./dist/editorial-rules.js"
+  },
   "bin": {
     "unreel": "./dist/cli.js"
   },

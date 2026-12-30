@@ -10,6 +10,9 @@ export const GradeIdSchema = z.preprocess(
   z.enum(gradeIds),
 )
 export type GradeId = z.infer<typeof GradeIdSchema>
+export const scenePresetIds = ['travel-cinema', 'daily-journal', 'cafe-food', 'urban-doc'] as const
+export const ScenePresetSchema = z.enum(scenePresetIds)
+export type ScenePreset = z.infer<typeof ScenePresetSchema>
 const template = z.enum(['minimal-opening', 'date-stamp', 'ending-card'])
 export const templateIds = [
   ...template.options,
@@ -19,6 +22,7 @@ export const templateIds = [
   'detail-callout',
 ] as const
 export const EditorialOptionsSchema = z.strictObject({
+  scenePreset: ScenePresetSchema.optional(),
   copyMode: z.enum(['minimal', 'chapters', 'editorial']).optional(),
   previewHook: z.boolean().optional(),
   captions: z.boolean().optional(),

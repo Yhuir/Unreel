@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, cp, copyFile, access, stat, readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import sharp from 'sharp'
-import { assetRoot, cinematicMemories, skillIds } from '@unreel/core'
+import { assetRoot, cinematicMemories, loadSkills, skillIds } from '@unreel/core'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { path as ffmpeg } from '@seankit/ffmpeg'
@@ -63,7 +63,10 @@ for (const file of [
 
 await access(join(assetRoot, 'director-skill.md'))
 for (const template of cinematicMemories.templates) await access(join(assetRoot, template + '.html'))
-for (const skill of skillIds) await access(join(assetRoot, 'skills', skill + '.md'))
+const skillFiles = (await readdir(join(assetRoot, 'skills'))).filter((name) => name.endsWith('.md'))
+const skills = loadSkills()
+if (skillFiles.length !== skillIds.length || skillIds.some((id) => !skillFiles.includes(id + '.md') || !skills[id].trim()))
+  throw new Error('Director skills are missing, empty or undeclared')
 
 // Speech models belong in userData/models, never in staged application resources.
 for (const dir of ['dist', assetRoot, join(engine, 'models')]) {

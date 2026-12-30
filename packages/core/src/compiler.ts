@@ -12,6 +12,7 @@ import { assertSourceRevision, media } from './media.js'
 import {
   editorialRules as rules,
   companionRanges,
+  scenePresets,
   score,
   shotFrames,
   musicWindows,
@@ -43,7 +44,7 @@ function previewCuts(plan: EditPlan, body: Cut[]): Cut[] {
   const ranked = body
     .map((cut, i) => ({
       cut,
-      weight: score(cut.asset) + (plan.shots[i]!.role === 'hero' ? 1 : 0),
+      weight: score(cut.asset, plan.scenePreset) + (plan.shots[i]!.role === 'hero' ? 1 : 0),
       frames: Math.min(Math.round((cut.end - cut.start) * fps), p.maxShot * fps),
     }))
     .filter((c) => c.frames >= p.minShot * fps)
@@ -101,6 +102,7 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
   const budgets = changes.size ? musicWindows(plan).trimFrames : undefined
   let remaining = Infinity
   let frame = 0
+  const minShotSeconds = plan.scenePreset ? scenePresets[plan.scenePreset].shotSeconds.min : rules.shotSeconds.min
   const body = plan.shots.map((shot, index) => {
     const asset = assets.get(shot.clipId)!
     const start = frame / fps
@@ -124,7 +126,7 @@ export function cutsFor(plan: EditPlan, catalog: MediaCatalog) {
     const count =
       !interrupts &&
       index < plan.shots.length - 1 &&
-      aligned >= fps * rules.shotSeconds.min &&
+      aligned >= fps * (asset.kind === 'photo' ? 1.8 : minShotSeconds) &&
       max - aligned <= remaining
         ? Math.min(max, aligned)
         : max

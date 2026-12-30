@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, Check, Clapperboard, Music2, Plus } from 'lucide-react'
+import { defaultScenePreset, scenePresets } from '@unreel/core/editorial-rules'
+import type { ScenePreset } from '@unreel/core'
 import type { Options } from '../shared/contracts'
 import { grades, perform, send, update, useProject } from './store'
 
@@ -70,17 +72,27 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
     }
   }, [settingsOpen, task])
   const clips = library.clips.filter((c) => c.mark !== 'exclude')
-  const [gradeId, grade] = useState<Options['gradeId']>(film?.plan.gradeId ?? 'south-sun')
+  const initialPreset = film?.plan.scenePreset ?? defaultScenePreset
+  const initial = scenePresets[initialPreset]
+  const [scenePreset, setScenePreset] = useState(initialPreset)
+  const preset = scenePresets[scenePreset]
+  const [gradeOverride, setGrade] = useState(film?.plan.gradeId !== initial.gradeId ? film?.plan.gradeId : undefined)
+  const [trackOverride, setTrack] = useState(film?.plan.musicTrackId !== initial.tracks[0] ? film?.plan.musicTrackId : undefined)
+  const [trackFromGrade, setTrackFromGrade] = useState(false)
+  const [copyOverride, setMode] = useState(film?.plan.copyMode !== initial.copyMode ? film?.plan.copyMode : undefined)
+  const [hookOverride, setHook] = useState(film?.plan.previewHook !== initial.previewHook ? film?.plan.previewHook : undefined)
   const tracks = library.tracks ?? []
-  const [selected, track] = useState(film?.plan.musicTrackId)
-  const musicTrackId = selected ?? tracks.find((t) => t.gradeId === gradeId)?.id ?? tracks[0]?.id
+  const gradeId = gradeOverride ?? preset.gradeId
+  const musicTrackId = trackOverride ??
+    (trackFromGrade ? tracks.find((t) => t.gradeId === gradeId)?.id : undefined) ??
+    tracks.find((t) => t.id === preset.tracks[0])?.id ?? tracks[0]?.id
+  const copyMode = copyOverride ?? preset.copyMode
+  const previewHook = hookOverride ?? preset.previewHook
   async function importMusic() {
     const reply = await perform({ type: 'importMusic' })
-    if (reply?.type === 'music') track(reply.track.id)
+    if (reply?.type === 'music') setTrack(reply.track.id)
   }
   const [durationSec, duration] = useState<Options['durationSec']>(50)
-  const [copyMode, setMode] = useState(film?.plan.copyMode ?? 'editorial')
-  const [previewHook, setHook] = useState(film?.plan.previewHook ?? true)
   const [captions, setCaptions] = useState(film?.plan.captions ?? true)
   const [allowSplits, setSplits] = useState(true)
   const [card, setCard] = useState<Card>(
@@ -102,6 +114,23 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
           </div>
           <span>根据 {clips.length} 项素材自动编排</span>
         </div>
+        <div className="scene-presets" role="group" aria-label="剪辑场景">
+          {(Object.keys(scenePresets) as ScenePreset[]).map((id) => (
+            <label key={id}>
+              <input
+                type="radio"
+                name="scene-preset"
+                value={id}
+                checked={scenePreset === id}
+                onChange={() => {
+                  setScenePreset(id)
+                  setTrackFromGrade(false)
+                }}
+              />
+              {scenePresets[id].label}
+            </label>
+          ))}
+        </div>
         <fieldset>
           <legend>画面色调</legend>
           <div className="looks">
@@ -110,7 +139,10 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
                 key={id}
                 className={'look ' + id}
                 aria-pressed={gradeId === id}
-                onClick={() => grade(id)}
+                onClick={() => {
+                  setGrade(id)
+                  setTrackFromGrade(true)
+                }}
               >
                 <img decoding="async" src={library.looks?.[id] ?? clips[0]!.poster} alt="" />
                 <span>
@@ -203,7 +235,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
                 className="track"
                 title={title}
                 aria-pressed={id === musicTrackId}
-                onClick={() => track(id)}
+                onClick={() => setTrack(id)}
               >
                 {id === musicTrackId ? <Check /> : <Music2 />}
                 <span>
@@ -234,6 +266,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
             perform({
               type: 'generate',
               options: {
+                scenePreset,
                 copyMode,
                 previewHook,
                 allowSplits,

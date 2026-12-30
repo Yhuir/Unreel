@@ -75,13 +75,41 @@ it('uses the priority provider for OpenAI vision, retries transient HTTP failure
   expect(output).toEqual(plan)
   expect(requests).toHaveLength(4)
   expect(requests[0]!.payload).toContain('"model":"shortlist"')
+  const prompt = (i: number): string => JSON.parse(requests[i]!.payload).messages[0].content[0].text
+  expect(prompt(2)).toContain('l1-curation')
+  expect(prompt(2)).toContain('Favor geography')
+  expect(prompt(2)).not.toMatch(/magazine-splits|typography-and-copy/)
   const req = requests[3]!
   expect(req.url).toBe('/v1/chat/completions')
   expect(req.headers.authorization).toBe('Bearer sample-secret')
   expect(req.payload).toContain('"model":"director-v2"')
   expect(req.payload.match(/data:image\/jpeg;base64,/g)).toHaveLength(2)
   expect(req.payload).toContain('beatsSec')
+  expect(prompt(3)).toContain('editorial-director')
+  expect(prompt(3)).not.toContain('l1-curation')
   expect(req.payload).not.toMatch(/private|GPS-family|sample-secret|never-read|2024-05-12/)
+})
+it('injects the selected scene and photo instructions using only L2 candidates', async () => {
+  const assets = catalog.assets.map((a) => a.id === 'b' ? { ...a, kind: 'photo' as const } : a)
+  const options = {
+    env: { ...env(), ANTIGRAVITY_MODEL_L1: 'shortlist' },
+    scenePreset: 'urban-doc' as const,
+    allowSplits: false,
+  }
+  responses = [open({ clipIds: ['b'] }), open(plan)]
+  expect(await directEditPlan({ ...catalog, assets }, options)).toMatchObject({
+    scenePreset: 'urban-doc',
+    gradeId: 'crisp-urban',
+    musicTrackId: 'street-at-night',
+    copyMode: 'minimal',
+  })
+  const first: string = JSON.parse(requests[0]!.payload).messages[0].content[0].text
+  const second: string = JSON.parse(requests[1]!.payload).messages[0].content[0].text
+  expect(first).toContain('Favor clean geometry')
+  expect(first).not.toContain('Photo rhythm')
+  expect(second).toContain('Cut on crossings')
+  expect(second).toContain('## Photo rhythm')
+  expect(second).not.toMatch(/magazine-splits|typography-and-copy/)
 })
 it.each(['gemini', 'antigravity'] as const)('speaks Gemini over HTTP with %s', async (director) => {
   responses = [gemini]

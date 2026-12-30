@@ -366,7 +366,7 @@ footer {
   display: flex;
   flex-direction: column;
   justify-content: space-evenly;
-  gap: clamp(8px, 1vh, 20px);
+  gap: clamp(7px, 0.85vh, 16px);
   padding: clamp(8px, 1vh, 24px) 4px;
   margin: 0 -4px;
 }
@@ -375,6 +375,37 @@ footer {
 }
 .direct .heading p {
   letter-spacing: 0.075em;
+}
+.scene-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.scene-presets label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 3px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.scene-presets label:has(:checked) {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.scene-presets input {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--gold);
 }
 fieldset {
   min-width: 0;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { CoverSpecSchema, DirectorSchema, EditPlanSchema, RenderOptionsSchema } from './contracts.js'
+import { CoverSpecSchema, DirectorSchema, EditPlanSchema, RenderOptionsSchema, ScenePresetSchema } from './contracts.js'
 import { runPipeline } from './pipeline.js'
 import { loadState, saveState } from './scanner.js'
 import { renderCover, selectCoverSpec } from './cover.js'
@@ -17,6 +17,7 @@ async function main() {
       title: { type: 'string' },
       duration: { type: 'string' },
       grade: { type: 'string' },
+      preset: { type: 'string' },
       music: { type: 'string' },
       'music-file': { type: 'string' },
       resolution: { type: 'string' },
@@ -51,7 +52,7 @@ async function main() {
   }
   if (values.help || positionals[0] !== 'render' || positionals.length !== 2 || !values.out) {
     console.log(
-      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music ID | --music-file PATH] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--captions | --no-captions] [--model-dir DIR] [--software]',
+      'unreel render <dir> --out <file.mp4> [--director local|antigravity|gemini|openai] [--preset travel-cinema|daily-journal|cafe-food|urban-doc] [--title NAME] [--duration SEC] [--resolution 1080p|4k] [--music ID | --music-file PATH] [--grade south-sun|warm-caramel|moody-film|crisp-urban] [--project DIR] [--contact-sheet FILE.png] [--cover FILE.jpg|auto] [--captions | --no-captions] [--model-dir DIR] [--software]',
     )
     console.log(
       'unreel cover <project> --cover FILE.jpg [--title NAME] [--subtitle TEXT] [--eyebrow TEXT] [--layout editorial-center|handwritten-asym]',
@@ -79,6 +80,7 @@ async function main() {
     modelDir: values['model-dir'],
     project: values.project,
     title: values.title,
+    scenePreset: ScenePresetSchema.optional().parse(values.preset),
     durationSec: z.coerce.number().positive().optional().parse(values.duration),
     gradeId: values.grade === undefined ? undefined : EditPlanSchema.shape.gradeId.parse(values.grade),
     musicFile: values['music-file'],

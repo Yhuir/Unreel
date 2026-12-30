@@ -6,7 +6,10 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "types": ["node", "electron", "vite/client"],
-    "paths": { "@unreel/core": ["../../packages/core/src/index.ts"] }
+    "paths": {
+      "@unreel/core": ["../../packages/core/src/index.ts"],
+      "@unreel/core/editorial-rules": ["../../packages/core/src/editorial-rules.ts"]
+    }
   },
   "include": ["src", "test", "vite.config.ts"]
 }

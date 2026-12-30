@@ -206,9 +206,7 @@ const listen = controller(async (job, cache, signal) => {
   const preview = join(project, randomUUID() + '.mp4')
   if (job.type === 'generate') {
     const result = await runPipeline(root, {
-      copyMode: 'editorial',
-      previewHook: true,
-      allowSplits: true,
+      ...(!job.options.scenePreset && { copyMode: 'editorial', previewHook: true, allowSplits: true }),
       ...job.options,
       modelDir: join(dirname(cache), 'models'),
       director: job.director,

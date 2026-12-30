@@ -1,7 +1,8 @@
 import {
   snapSpeech,
-  editorialRules,
+  defaultScenePreset,
   musicWindows,
+  scenePresets,
   validatePlan,
   type EditPlan,
   type MediaCatalog,
@@ -78,7 +79,7 @@ export function revise(plan: EditPlan, catalog: MediaCatalog, change: Change): E
         if (!s.companionClipIds?.length) continue
         const ids = s.companionClipIds.filter((id) => !conflicts.has(id))
         if (ids.length === s.companionClipIds.length) continue
-        if (ids.length && pairs < editorialRules.splits['split-2']) {
+        if (ids.length && pairs < scenePresets[next.scenePreset ?? defaultScenePreset].splits['split-2']) {
           s.layout = 'split-2'
           s.companionClipIds = ids
           pairs++
