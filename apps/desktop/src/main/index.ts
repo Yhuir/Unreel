@@ -3,8 +3,10 @@ import { join, delimiter } from 'node:path'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { MediaAccess } from './media-protocol'
 import { bind } from './ipc'
+import { commercialApiUrl } from './release-config'
 
 app.setName('Unreel')
+const releaseUrl = commercialApiUrl(app.isPackaged)
 let quitting = false
 app.on('before-quit', () => {
   quitting = true
@@ -62,9 +64,16 @@ app.whenReady().then(async () => {
     })
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', (event) => event.preventDefault())
-    bind(window, cache, join(data, 'settings.json'), media, () => {
-      if (quitting) app.quit()
-    })
+    bind(
+      window,
+      cache,
+      join(data, 'settings.json'),
+      media,
+      () => {
+        if (quitting) app.quit()
+      },
+      releaseUrl,
+    )
     window.once('ready-to-show', () => window.show())
     void window.loadFile(join(__dirname, 'renderer', 'index.html'), { query: { platform: process.platform } })
   }

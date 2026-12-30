@@ -1,4 +1,5 @@
 import { CloudError } from '@unreel/core'
+import { accountDisabled, accountRateLimited } from '../shared/account-messages'
 import type { Job, Reply, WorkerRequest, WorkerMessage } from '../shared/contracts'
 
 function cloudMessage({ status, refunded }: CloudError) {
@@ -7,15 +8,19 @@ function cloudMessage({ status, refunded }: CloudError) {
     case 400:
       return '请检查素材缩略图和成片时长。'
     case 401:
-      return '登录已过期，请在设置中重新登录。'
+      return '登录已过期，请重新登录云端账号。'
     case 402:
       return '积分不足，请充值或选择较短的成片档位。'
+    case 403:
+      return accountDisabled
     case 409:
       return '该请求已处理，请勿重复提交。'
     case 413:
       return '缩略图总量过大，请减少素材后重试。'
+    case 429:
+      return accountRateLimited
     default:
-      return '云端请求未完成，请在设置中核对余额后重试。'
+      return '云端请求未完成，请核对账号余额后重试。'
   }
 }
 

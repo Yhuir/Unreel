@@ -21,7 +21,11 @@ const { outputFiles } = await build({
     import {update} from './store'
     const root=createRoot(document.querySelector('main'))
     const clips=['a','b'].map((id,i)=>({id,kind:i?'photo':'video',capturedAt:'2026-01-01T00:00:00Z'}))
-    update({page:2,library:{tracks:window.tracks,clips}})
+    update({
+      page: 2,
+      library: { tracks: window.tracks, clips },
+      settings: { commercial: false, director: 'local', cloud: '', base: '', protocol: 'openai', hasKey: false, secure: true },
+    })
     const track={id:'local-song',title:'Song',bpm:96}
     window.unreel={send:async request=>{
       if(request.type==='importMusic')return {type:'music',track}
@@ -35,7 +39,7 @@ const { outputFiles } = await build({
       if(request.type==='edit')window.change=request.change
       return {type:'ok'}
     }}
-    root.render(<Direct settingsOpen={false}/>)
+    root.render(<Direct/>)
   `,
   },
   bundle: true,

@@ -8,8 +8,8 @@ import {
   NoteSchema,
   CoverSpecSchema,
   type CoverSpec,
-  type GradeId,
   type CloudConnection,
+  type GradeId,
   type EditPlan,
   type MediaAsset,
 } from '@unreel/core'
@@ -69,13 +69,39 @@ export const preferences = z.strictObject({
   cloud: endpoint,
 })
 export type Preferences = z.infer<typeof preferences>
-export const account = z.object({ id: z.uuid(), email: z.email(), credits: z.int().nonnegative() })
+export const account = z.object({
+  id: z.uuid(),
+  email: z.email(),
+  credits: z.int().nonnegative(),
+  status: z.enum(['active', 'disabled']).optional(),
+  plan: z.enum(['free', 'monthly', 'yearly']).optional(),
+  subscriptionStatus: z.enum(['none', 'active', 'past_due', 'canceled']).optional(),
+  subscriptionRenewsAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  hasBillingCustomer: z.boolean().optional(),
+})
+export const creditLog = z.object({
+  id: z.uuid(),
+  type: z.enum(['grant', 'purchase', 'subscription', 'charge', 'refund', 'admin_adjust', 'clawback']),
+  delta: z.int(),
+  balanceAfter: z.int().nonnegative(),
+  createdAt: z.iso.datetime({ offset: true }),
+})
+const product = z.enum(['lite', 'plus', 'pro', 'monthly', 'yearly'])
+export const billingProduct = z.object({
+  product,
+  credits: z.int().positive(),
+  yuan: z.number().positive().optional(),
+  checkoutConfigured: z.boolean(),
+})
 export type Settings = Preferences & {
+  commercial: boolean
   hasKey: boolean
   secure: boolean
   damaged?: true
   hasSession?: true
   account?: z.infer<typeof account>
+  logs?: z.infer<typeof creditLog>[]
+  billing?: z.infer<typeof billingProduct>[]
   accountError?: string
 }
 export const signIn = z.strictObject({
@@ -110,6 +136,9 @@ export const command = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('cancel') }),
   z.strictObject({ type: z.literal('reveal') }),
   z.strictObject({ type: z.literal('settings') }),
+  z.strictObject({ type: z.literal('refreshAccount'), force: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('openCheckout'), product }),
+  z.strictObject({ type: z.literal('openPortal') }),
   signIn,
   z.strictObject({ type: z.literal('logout') }),
   z.strictObject({ type: z.literal('save'), value: save }),
@@ -149,6 +178,7 @@ export type Progress = {
 }
 export type Update =
   | Progress
+  | { type: 'accountFocus' }
   | { type: 'credits'; credits: number }
   | { type: 'reset'; message: string }
   | { type: 'thumbnail'; clip: Clip; done: number; total: number }

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Bridge, Clip, Film, Library, Progress, Reply, Update } from '../shared/contracts'
+import type { Bridge, Clip, Film, Library, Progress, Reply, Settings, Update } from '../shared/contracts'
 declare global {
   interface Window {
     unreel: Bridge
@@ -7,9 +7,11 @@ declare global {
 }
 type Request = Parameters<Bridge['send']>[0]
 type Task = 'importMusic' | 'pick' | 'generate' | 'edit' | 'export'
+type AccountSettings = Omit<Settings, 'billing'> & { catalog?: Settings['billing'] }
 type State = {
   page: 1 | 2 | 3
-  credits?: number
+  settings?: AccountSettings
+  accountPrompt?: { message?: string; requiredCredits?: number }
   library: Library
   film?: Film
   task?: Task
@@ -26,6 +28,8 @@ export const update = useProject.setState
 // before a page change. A worker restart invalidates its outstanding requests.
 let generation = 0
 let tail = Promise.resolve()
+let settingsSequence = 0
+let changingSettings = false
 function ordered<T>(action: () => Promise<T>) {
   const result = tail.then(action)
   tail = result.then(
@@ -36,10 +40,16 @@ function ordered<T>(action: () => Promise<T>) {
 }
 
 export function receive(event: Update) {
-  if (event.type === 'credits') update({ credits: event.credits })
-  else if (event.type === 'reset') {
+  if (event.type === 'accountFocus') {
+    if (useProject.getState().settings?.hasSession) void refreshSettings('focus')
+  } else if (event.type === 'credits') {
+    settingsSequence++
+    const { settings } = useProject.getState()
+    if (settings?.account)
+      update({ settings: { ...settings, account: { ...settings.account, credits: event.credits } } })
+  } else if (event.type === 'reset') {
     generation++
-    update({ ...empty, error: event.message }, true)
+    update((state) => ({ ...empty, settings: state.settings, error: event.message }), true)
   } else if (event.type === 'thumbnail')
     update((s) => ({ pending: [...s.pending, event.clip], count: event.total }))
   else update({ progress: event })
@@ -54,10 +64,41 @@ async function invoke(request: Request, files?: File[]): Promise<Reply> {
 export function send(request: Request) {
   if (request.type === 'cancel' || request.type === 'settings' || request.type === 'reveal')
     return invoke(request)
+  if (request.type === 'auth' || request.type === 'save' || request.type === 'logout')
+    return ordered(async () => {
+      settingsSequence++
+      changingSettings = true
+      try {
+        const reply = await invoke(request)
+        if (reply.type === 'settings') applySettings(reply.settings, request.type === 'save')
+        return reply
+      } finally {
+        changingSettings = false
+      }
+    })
   return ordered(() => invoke(request))
 }
+
+function applySettings({ billing, ...settings }: Settings, fromSave = false) {
+  const previous = useProject.getState().settings
+  if (fromSave && settings.hasSession && previous?.hasSession && previous.cloud === settings.cloud)
+    update({ settings: { ...previous, ...settings } })
+  else update({ settings: { ...settings, catalog: billing } })
+}
+
+export async function refreshSettings(source: 'initial' | 'focus' | 'manual' = 'initial') {
+  if (useProject.getState().task || changingSettings) return
+  const sequence = ++settingsSequence
+  const reply = await invoke(
+    source === 'initial' ? { type: 'settings' } : { type: 'refreshAccount', force: source === 'manual' },
+  )
+  if (sequence !== settingsSequence) return
+  if (reply.type === 'settings') applySettings(reply.settings)
+  return reply
+}
+
 export async function perform(request: Request, files?: File[]) {
-  const { task, page } = useProject.getState()
+  const { task, page, settings } = useProject.getState()
   if (task) return
   const busy =
     request.type === 'importMusic' ||
@@ -67,7 +108,10 @@ export async function perform(request: Request, files?: File[]) {
     request.type === 'edit'
       ? request.type
       : undefined
-  if (busy) update({ task: busy, progress: undefined, error: undefined, pending: [], count: undefined })
+  if (busy) {
+    if (busy === 'generate' && settings) settingsSequence++
+    update({ task: busy, progress: undefined, error: undefined, pending: [], count: undefined })
+  }
   const session = generation
   return ordered(async () => {
     if (session !== generation) return
@@ -91,7 +135,7 @@ export async function perform(request: Request, files?: File[]) {
     if (reply.type === 'error') update({ error: reply.message })
     if (reply.type === 'ok') {
       if (request.type === 'export') update({ exported: true })
-      if (request.type === 'clear') update(empty, true)
+      if (request.type === 'clear') update((state) => ({ ...empty, settings: state.settings }), true)
       if (request.type === 'mark')
         update((s) => {
           const clips = s.library.clips.map((c) => (c.id === request.id ? { ...c, mark: request.mark } : c))
@@ -104,6 +148,7 @@ export async function perform(request: Request, files?: File[]) {
         })
     }
     update({ task: undefined, progress: undefined, pending: [] })
+    if (request.type === 'generate' && settings?.director === 'cloud') void refreshSettings()
     return reply
   })
 }

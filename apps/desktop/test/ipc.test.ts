@@ -13,13 +13,16 @@ import type { Reply } from '../src/shared/contracts'
 
 const electron = vi.hoisted(() => ({
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-  safeStorage: { isAsyncEncryptionAvailable: async () => true },
+  safeStorage: {
+    isAsyncEncryptionAvailable: async () => true,
+    decryptStringAsync: async (value: Buffer) => ({ result: value.toString(), shouldReEncrypt: false }),
+  },
   utilityProcess: { fork: vi.fn() },
-  shell: {},
+  shell: { openExternal: vi.fn().mockResolvedValue(undefined) },
   dialog: { showOpenDialog: vi.fn() },
 }))
 vi.mock('electron', () => electron)
-function setup() {
+function setup(settingsFile = join(tmpdir(), 'unreel-no-such-settings.json'), commercialUrl?: string) {
   const worker = Object.assign(new EventEmitter(), { postMessage: vi.fn(), kill: vi.fn() })
   electron.utilityProcess.fork.mockReturnValue(worker)
   const sender = { mainFrame: {}, send: vi.fn() }
@@ -34,7 +37,7 @@ function setup() {
   })
   const quit = vi.fn()
   const media = new MediaAccess(realpathSync.native(tmpdir()))
-  bind(win as unknown as BrowserWindow, tmpdir(), join(tmpdir(), 'unreel-no-such-settings.json'), media, quit)
+  bind(win as unknown as BrowserWindow, tmpdir(), settingsFile, media, quit, commercialUrl)
   const handler = electron.ipcMain.handle.mock.lastCall![1] as (
     event: object,
     request: unknown,
@@ -45,8 +48,121 @@ function setup() {
 }
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
+
+async function billingFixture(run: (session: ReturnType<typeof setup>) => Promise<void>) {
+  const path = join(tmpdir(), randomUUID() + '.json')
+  const cloud = 'https://commercial.example'
+  const session = Buffer.from(JSON.stringify({ url: cloud, token: 'fixture' })).toString('base64')
+  await writeFile(path, JSON.stringify({ director: 'cloud', cloud, protocol: 'openai', base: '', session }))
+  try {
+    await run(setup(path, cloud))
+  } finally {
+    await rm(path)
+  }
+}
+
+it.each([
+  'http://unreel.lemonsqueezy.com/checkout',
+  'javascript:alert(1)',
+  'file:///tmp/checkout',
+  'data:text/plain,checkout',
+  'https://alice:pass@unreel.lemonsqueezy.com/checkout',
+  'https://unreel.lemonsqueezy.com:8443/checkout',
+  'https://evil-lemonsqueezy.com/checkout',
+  'https://lemonsqueezy.com.evil.com/checkout',
+  'https://unreel.lemonsqueezy.com@evil.com/checkout',
+  'https://.lemonsqueezy.com/checkout',
+  'https://a..lemonsqueezy.com/billing',
+  'https://lemonsqueezy.com./checkout',
+])('rejects unsafe URLs returned by either billing endpoint (%s)', async (url) => {
+  await billingFixture(async ({ call }) => {
+    const fetch = vi.fn().mockImplementation(async () => Response.json({ url }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(call({ type: 'openCheckout', product: 'plus' })).resolves.toMatchObject({
+      type: 'error',
+      message: expect.stringContaining('不安全'),
+    })
+    await expect(call({ type: 'openPortal' })).resolves.toMatchObject({
+      type: 'error',
+      message: expect.stringContaining('不安全'),
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(electron.shell.openExternal).not.toHaveBeenCalled()
+  })
+})
+
+it('opens only gateway billing links and bypasses the cooldown once after checkout and portal', async () => {
+  await billingFixture(async ({ call, win, sender }) => {
+    const checkout = 'https://unreel.lemonsqueezy.com/checkout/buy/plus'
+    const portal = 'https://lemonsqueezy.com/billing'
+    const user = { id: randomUUID(), email: 'buyer@example.com', status: 'active', credits: 10 }
+    const readMe = vi.fn(() => Response.json({ user, logs: [] }))
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.redirect).toBe('error')
+      if (url.endsWith('/me')) return readMe()
+      if (url.endsWith('/catalog')) return Response.json({ products: [] })
+      if (url.endsWith('/checkout')) {
+        expect(JSON.parse(String(init.body))).toEqual({ product: 'plus' })
+        return Response.json({ url: checkout })
+      }
+      if (url.endsWith('/portal')) return Response.json({ url: portal })
+      throw new Error('Unexpected URL')
+    })
+    vi.stubGlobal('fetch', fetch)
+    const focus = () => call({ type: 'refreshAccount' })
+    const credits = async (value: number) =>
+      expect(await focus()).toMatchObject({ type: 'settings', settings: { account: { credits: value } } })
+    await credits(10)
+    await expect(call({ type: 'openCheckout', product: 'plus', url: checkout })).resolves.toMatchObject({ type: 'error' })
+    await expect(call({ type: 'openCheckout', product: 'plus' })).resolves.toEqual({ type: 'ok' })
+    user.credits = 160
+    win.emit('focus')
+    expect(sender.send).toHaveBeenCalledWith('update', { type: 'accountFocus' })
+    await credits(160)
+    await credits(160)
+    expect(readMe).toHaveBeenCalledTimes(2)
+    user.credits = 150
+    user.status = 'disabled'
+    await expect(call({ type: 'refreshAccount', force: true })).resolves.toMatchObject({
+      settings: { account: { status: 'disabled', credits: 150 } },
+    })
+    await expect(call({ type: 'openPortal' })).resolves.toEqual({ type: 'ok' })
+    await credits(150)
+    await credits(150)
+    expect(readMe).toHaveBeenCalledTimes(4)
+    expect(electron.shell.openExternal.mock.calls).toEqual([[checkout], [portal]])
+  })
+})
+
+it('consumes the billing return exemption on manual refresh before the next focus', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  await billingFixture(async ({ call, win }) => {
+    const user = { id: randomUUID(), email: 'buyer@example.com', credits: 10 }
+    const readMe = vi.fn(() => Response.json({ user, logs: [] }))
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/me')) return readMe()
+      if (url.endsWith('/catalog')) return Response.json({ products: [] })
+      return Response.json({ url: 'https://unreel.lemonsqueezy.com/checkout/buy/plus' })
+    })
+    await expect(call({ type: 'refreshAccount' })).resolves.toMatchObject({
+      settings: { account: { credits: 10 } },
+    })
+    await expect(call({ type: 'openCheckout', product: 'plus' })).resolves.toEqual({ type: 'ok' })
+    user.credits = 160
+    await expect(call({ type: 'refreshAccount', force: true })).resolves.toMatchObject({
+      settings: { account: { credits: 160 } },
+    })
+    win.emit('focus')
+    await expect(call({ type: 'refreshAccount' })).resolves.toMatchObject({
+      settings: { account: { credits: 160 } },
+    })
+    expect(readMe).toHaveBeenCalledTimes(2)
+  })
+})
+
 it('allows settings and reveal during a write and distinguishes empty drops', async () => {
   const { call, finish } = setup()
   const mark = call({ type: 'mark', id: 'a', mark: 'must_keep' })

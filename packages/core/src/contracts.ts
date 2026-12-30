@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { cloudTiers } from './cloud-tiers.js'
+
+export { cloudTiers, type CloudTier } from './cloud-tiers.js'
 
 const id = z.string().min(1).max(128)
 const seconds = z.number().nonnegative()
@@ -283,12 +286,6 @@ export const UnreelProjectStateSchema = z.object({
 })
 export type UnreelProjectState = z.infer<typeof UnreelProjectStateSchema>
 
-export const cloudTiers = {
-  short: { durationSec: 50, credits: 10 },
-  standard: { durationSec: 120, credits: 25 },
-  long: { durationSec: 210, credits: 45 },
-} as const
-export type CloudTier = keyof typeof cloudTiers
 const publicId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const summary = z
   .strictObject({

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { plan } from '../../../packages/core/test/fixtures'
-import type { Bridge, Reply } from '../src/shared/contracts'
-import { perform, receive, send, update, useProject } from '../src/renderer/store'
+import type { Bridge, Reply, Settings } from '../src/shared/contracts'
+import { perform, receive, refreshSettings, send, update, useProject } from '../src/renderer/store'
 
 const film = { plan, starts: [0, 2], url: 'unreel-media://local/preview' }
 const library = {
@@ -73,4 +73,66 @@ it('merges the selected local song once, even on reimport', async () => {
   call.mockResolvedValueOnce(reply)
   await perform({ type: 'importMusic' })
   expect(useProject.getState().library.tracks).toEqual([reply.track])
+})
+
+const settings: Settings = {
+  director: 'cloud', commercial: true, cloud: 'https://release.example', base: '', protocol: 'openai',
+  hasSession: true, secure: true, hasKey: false,
+  account: { id: 'account-id', email: 'user@example.com', credits: 160 },
+}
+const snapshot = (credits: number): Reply => ({
+  type: 'settings',
+  settings: { ...settings, account: { ...settings.account!, credits } },
+})
+
+it('uses the latest refresh and pauses focus refresh while a task is running', async () => {
+  const { first, call } = setup()
+  const stale = refreshSettings()
+  call.mockResolvedValueOnce(snapshot(180))
+  await refreshSettings('manual')
+  first.resolve(snapshot(160))
+  await stale
+  expect(useProject.getState().settings?.account?.credits).toBe(180)
+  update({ task: 'pick' })
+  await refreshSettings('focus')
+  expect(call.mock.calls.map(([request]) => request)).toEqual([
+    { type: 'settings' },
+    { type: 'refreshAccount', force: true },
+  ])
+})
+
+it('keeps the balance returned by generation when older account data arrives', async () => {
+  const { first, call } = setup()
+  update({ settings })
+  const stale = refreshSettings('focus')
+  const generated = Promise.withResolvers<Reply>()
+  call.mockReturnValueOnce(generated.promise)
+  const running = perform({
+    type: 'generate',
+    options: { durationSec: 120, gradeId: 'south-sun', musicTrackId: 'gondola', titleCard: null },
+  })
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2))
+  await refreshSettings('focus')
+  receive({ type: 'credits', credits: 135 })
+  first.resolve(snapshot(160))
+  await stale
+  expect(useProject.getState().settings?.account?.credits).toBe(135)
+  expect(call.mock.calls.map(([request]) => request.type)).toEqual(['refreshAccount', 'generate'])
+  call.mockResolvedValueOnce(snapshot(135))
+  generated.resolve({ type: 'film', film })
+  await running
+  expect(useProject.getState().settings?.account?.credits).toBe(135)
+  expect(useProject.getState().page).toBe(3)
+})
+
+it('does not restore a signed-out account from an older refresh', async () => {
+  const { first, call } = setup()
+  update({ settings })
+  const stale = refreshSettings('focus')
+  const { account: _account, hasSession: _session, ...signedOut } = settings
+  call.mockResolvedValueOnce({ type: 'settings', settings: signedOut })
+  await send({ type: 'logout' })
+  first.resolve(snapshot(160))
+  await stale
+  expect(useProject.getState().settings).toEqual({ ...signedOut, catalog: undefined })
 })

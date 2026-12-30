@@ -5,6 +5,7 @@
   "private": true,
   "exports": {
     ".": "./dist/index.js",
+    "./cloud-tiers": "./dist/cloud-tiers.js",
     "./editorial-rules": "./dist/editorial-rules.js"
   },
   "bin": {

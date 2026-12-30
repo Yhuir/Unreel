@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ArrowLeft, Check, Clapperboard, Music2, Plus } from 'lucide-react'
 import { defaultScenePreset, scenePresets } from '@unreel/core/editorial-rules'
+import { cloudTiers } from '@unreel/core/cloud-tiers'
 import type { ScenePreset } from '@unreel/core'
 import type { Options } from '../shared/contracts'
-import { grades, perform, send, update, useProject } from './store'
+import { grades, perform, update, useProject } from './store'
 
 type Card = NonNullable<Options['titleCard']>
 export function TitleFields({ card, onChange }: { card: Card; onChange: (next: Card) => void }) {
@@ -50,27 +51,15 @@ export function titleCard(card: Card): Options['titleCard'] {
     : null
 }
 const tiers = [
-  [50, '短片', '约 50 秒', 10],
-  [120, '标准', '约 2 分钟', 25],
-  [210, '长片', '约 3.5 分钟', 45],
+  [cloudTiers.short, '短片', '约 50 秒'],
+  [cloudTiers.standard, '标准', '约 2 分钟'],
+  [cloudTiers.long, '长片', '约 3.5 分钟'],
 ] as const
-export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
-  const { library, film, credits, task } = useProject()
-  const [onlineAudio, setOnlineAudio] = useState(false)
-  const [cloud, setCloud] = useState(false)
-  useEffect(() => {
-    if (settingsOpen || task) return
-    let current = true
-    void send({ type: 'settings' }).then((reply) => {
-      if (!current || reply.type !== 'settings') return
-      setCloud(reply.settings.director === 'cloud')
-      setOnlineAudio(!['cloud', 'local'].includes(reply.settings.director))
-      update({ credits: reply.settings.account?.credits })
-    })
-    return () => {
-      current = false
-    }
-  }, [settingsOpen, task])
+export function Direct() {
+  const { library, film, settings } = useProject()
+  const cloud = settings?.director === 'cloud'
+  const onlineAudio = !!settings && !['cloud', 'local'].includes(settings.director)
+  const credits = settings?.account?.credits
   const clips = library.clips.filter((c) => c.mark !== 'exclude')
   const initialPreset = film?.plan.scenePreset ?? defaultScenePreset
   const initial = scenePresets[initialPreset]
@@ -104,6 +93,32 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
       templateId: 'date-stamp',
     },
   )
+  function generate() {
+    const current = useProject.getState().settings
+    if (!musicTrackId || !current) return
+    if (current.director === 'cloud') {
+      const { account, hasSession, accountError } = current
+      if (!hasSession) return update({ accountPrompt: { message: '请登录后使用云端 AI，或切换本地离线模式继续制作。' } })
+      if (account?.status === 'disabled' || accountError) return update({ accountPrompt: {} })
+      if (!account) return update({ accountPrompt: { message: '请刷新余额后重试。' } })
+      const tier = tiers.find(([option]) => option.durationSec === durationSec)![0]
+      if (account.credits < tier.credits) return update({ accountPrompt: { requiredCredits: tier.credits } })
+    }
+    void perform({
+      type: 'generate',
+      options: {
+        scenePreset,
+        copyMode,
+        previewHook,
+        allowSplits,
+        captions,
+        durationSec,
+        gradeId,
+        musicTrackId,
+        titleCard: titleCard(card),
+      },
+    })
+  }
   return (
     <main className="page direct">
       <div className="direct-body">
@@ -158,13 +173,14 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
           <legend>
             成片时长
             {cloud && (
-              <small role="status">
-                　云端 · {credits === undefined ? '请在设置中检查账号' : '剩余 ' + credits + ' 积分'}
+              <small className="director-status" role="status">
+                云端 · {credits === undefined ? '请检查云端账号' : '剩余 ' + credits + ' 积分'}
               </small>
             )}
+            {settings?.commercial && !cloud && <small className="director-status">本地离线</small>}
           </legend>
           <div className="three">
-            {tiers.map(([seconds, name, length, cost]) => (
+            {tiers.map(([{ durationSec: seconds, credits: cost }, name, length]) => (
               <button
                 className="tier"
                 key={seconds}
@@ -173,7 +189,7 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
               >
                 <strong>{name}</strong>
                 {length}
-                <small>{cost} 积分</small>
+                {(!settings?.commercial || cloud) && <small>{cost} 积分</small>}
               </button>
             ))}
           </div>
@@ -260,24 +276,8 @@ export function Direct({ settingsOpen }: { settingsOpen: boolean }) {
         </button>
         <button
           className="primary"
-          disabled={!musicTrackId}
-          onClick={() =>
-            musicTrackId &&
-            perform({
-              type: 'generate',
-              options: {
-                scenePreset,
-                copyMode,
-                previewHook,
-                allowSplits,
-                captions,
-                durationSec,
-                gradeId,
-                musicTrackId,
-                titleCard: titleCard(card),
-              },
-            })
-          }
+          disabled={!musicTrackId || !settings}
+          onClick={generate}
         >
           <Clapperboard />
           开始制作

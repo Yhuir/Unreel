@@ -5,14 +5,17 @@ import { command, type Job, type Reply, type WorkerMessage, type WorkerRequest }
 import { AccountError, SettingsStore } from './settings'
 import type { MediaAccess } from './media-protocol'
 
+const billingHostname = /^(?:[a-z0-9-]+\.)*lemonsqueezy\.com$/
+
 export function bind(
   window: BrowserWindow,
   cache: string,
   settingsFile: string,
   media: MediaAccess,
   resumeQuit: () => void,
+  commercialUrl?: string,
 ) {
-  const settings = new SettingsStore(settingsFile, safeStorage)
+  const settings = new SettingsStore(settingsFile, safeStorage, commercialUrl)
   let child: Electron.UtilityProcess | undefined
   let pending: ((reply: Reply) => void) | undefined
   let output: string | undefined
@@ -27,6 +30,7 @@ export function bind(
   let closing = false
   let deadline: NodeJS.Timeout | undefined
   let cancelled = false
+  let expectBillingReturn = false
   function settle(reply: Reply) {
     if (reply.type === 'cover' || reply.type === 'film' || reply.type === 'library') retireCover()
     if (reply.type === 'cover') cover = reply.url
@@ -125,9 +129,18 @@ export function bind(
       if (output) shell.showItemInFolder(output)
       return { type: 'ok' }
     }
-    if (request.type === 'settings') {
+    if (request.type === 'settings' || request.type === 'refreshAccount') {
       try {
-        return { type: 'settings', settings: await settings.read() }
+        if (request.type === 'refreshAccount' && busy) return { type: 'cancelled' }
+        const force = request.type === 'refreshAccount' && request.force === true
+        if (request.type === 'refreshAccount' && expectBillingReturn) {
+          expectBillingReturn = false
+          settings.invalidateAccount()
+        }
+        return {
+          type: 'settings',
+          settings: await settings.read(!busy, { force, throttle: !!commercialUrl || request.type === 'refreshAccount' }),
+        }
       } catch (error) {
         return { type: 'error', message: '无法读取设置，请检查文件权限。' }
       }
@@ -165,8 +178,14 @@ export function bind(
           if (!sources.length) return { type: 'cancelled' }
           return await run({ type: 'scan', sources })
         }
-        case 'generate':
-          return await run({ ...request, ...(await settings.connection()) })
+        case 'generate': {
+          const connection = await settings.connection()
+          try {
+            return await run({ ...request, ...connection })
+          } finally {
+            if (connection.director === 'cloud') settings.invalidateAccount()
+          }
+        }
         case 'coverClose':
           retireCover()
           await media.sweep()
@@ -194,7 +213,24 @@ export function bind(
         case 'auth':
           return { type: 'settings', settings: await settings.authenticate(request) }
         case 'logout':
+          expectBillingReturn = false
           return { type: 'settings', settings: await settings.logout() }
+        case 'openCheckout':
+        case 'openPortal': {
+          const url = URL.parse(await settings.billingUrl(request))
+          if (
+            !url ||
+            url.protocol !== 'https:' ||
+            url.username ||
+            url.password ||
+            url.port ||
+            !billingHostname.test(url.hostname)
+          )
+            throw new AccountError('支付链接不安全，无法打开。')
+          await shell.openExternal(url.href)
+          expectBillingReturn = true
+          return { type: 'ok' }
+        }
         case 'save':
           return { type: 'settings', settings: await settings.save(request.value) }
         case 'clear': {
@@ -232,6 +268,9 @@ export function bind(
     busy = false
     if (!window.isDestroyed()) window.close()
   }
+  window.on('focus', () => {
+    if (!closing && !window.isDestroyed()) window.webContents.send('update', { type: 'accountFocus' })
+  })
   window.on('close', (event) => {
     if (!busy) return
     event.preventDefault()

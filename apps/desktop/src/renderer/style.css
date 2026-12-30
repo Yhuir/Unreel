@@ -126,6 +126,45 @@ header button,
 header nav {
   -webkit-app-region: no-drag;
 }
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.account-pill {
+  border: 1px solid #d9a45b55;
+  border-radius: 999px;
+  background: #d9a45b12;
+  padding: 5px 12px;
+  color: #efca91;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.account-pill:not(:disabled):hover {
+  background: #d9a45b25;
+}
+.account-pill span {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #d9a45b25;
+  font-size: 11px;
+}
+.account-pill[data-disabled-account] {
+  border-color: #f28e8055;
+  color: #f7afa2;
+  background: #f28e8010;
+}
+@media (max-width: 1200px) {
+  header:has(.account-pill) nav {
+    position: static;
+    transform: none;
+    gap: 40px;
+  }
+  header:has(.account-pill) nav button:not(:first-child):before {
+    width: 20px;
+    right: calc(100% + 10px);
+  }
+}
 .brand {
   font-weight: 650;
   letter-spacing: -0.9px;
@@ -499,6 +538,10 @@ legend {
   margin-left: auto;
   font-size: 13px;
 }
+.director-status {
+  margin-inline-start: 12px;
+  color: var(--muted);
+}
 :is(.track, .tier, .shot-actions button)[aria-pressed='true'] {
   background: #d9a45b0d;
   border-color: #d9a45baa;
@@ -695,6 +738,8 @@ dialog {
 }
 dialog::backdrop {
   background: #020204bc;
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 dialog h2 {
   font-size: 21px;
@@ -717,6 +762,97 @@ dialog .title-fields,
 .settings-content form[method='post'] span {
   color: var(--muted);
   font-size: 12px;
+}
+dialog:has(.account-content) {
+  width: min(536px, calc(100vw - 48px));
+}
+.account-content {
+  display: grid;
+  gap: 15px;
+  margin-top: 14px;
+}
+.account-content form {
+  margin: 0;
+}
+.account-notice {
+  border: 1px solid #d9a45b40;
+  background: #d9a45b0d;
+  color: #efca91;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.account-summary,
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+.account-summary {
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #111215;
+}
+.account-email {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.account-plan,
+.account-content time,
+.credit-logs small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.account-balance {
+  margin-left: auto;
+  color: var(--gold);
+  font-size: 18px;
+}
+.account-section {
+  display: grid;
+  gap: 8px;
+}
+.account-section h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.billing-products {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.billing-products button {
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px;
+}
+.billing-products button span {
+  font-size: 12px;
+}
+.credit-logs {
+  max-height: 170px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+.credit-logs li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px 48px 66px;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  padding: 7px 3px;
+  font-size: 13px;
+}
+.credit-logs li b,
+.credit-logs li small {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.account-logout {
+  margin-left: auto;
 }
 dialog label input,
 dialog label select {

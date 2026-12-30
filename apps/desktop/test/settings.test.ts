@@ -24,7 +24,7 @@ it('persists only OS ciphertext, hides secrets and clears them on endpoint chang
   const s = new SettingsStore(path, vault)
   expect(await s.read()).toMatchObject({ hasKey: false, director: 'local' })
   const key = 'private-test-value'
-  expect(await s.save({ ...prefs, key })).toEqual({ ...prefs, hasKey: true, secure: true })
+  expect(await s.save({ ...prefs, key })).toEqual({ ...prefs, commercial: false, hasKey: true, secure: true })
   expect(await readFile(path, 'utf8')).not.toContain(key)
   await s.save(prefs)
   expect((await s.connection()).env).toMatchObject({
@@ -52,7 +52,12 @@ it.each(['{bad json', '{"director":"unknown"}'])(
     expect(await settings.read()).toMatchObject({ director: 'local', damaged: true, hasKey: false })
     expect(await readFile(file, 'utf8')).toBe(raw)
     await expect(settings.connection()).rejects.toThrow()
-    expect(await settings.save({ ...prefs, key: 'secret' })).toEqual({ ...prefs, secure: true, hasKey: true })
+    expect(await settings.save({ ...prefs, key: 'secret' })).toEqual({
+      ...prefs,
+      commercial: false,
+      secure: true,
+      hasKey: true,
+    })
     await settings.save({ ...prefs, key: '   ' })
     expect((await settings.connection()).env.ANTIGRAVITY_API_KEY).toBe('secret')
     await settings.save({ ...prefs, clearKey: true })

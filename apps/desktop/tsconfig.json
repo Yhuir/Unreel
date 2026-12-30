@@ -8,6 +8,7 @@
     "types": ["node", "electron", "vite/client"],
     "paths": {
       "@unreel/core": ["../../packages/core/src/index.ts"],
+      "@unreel/core/cloud-tiers": ["../../packages/core/src/cloud-tiers.ts"],
       "@unreel/core/editorial-rules": ["../../packages/core/src/editorial-rules.ts"]
     }
   },

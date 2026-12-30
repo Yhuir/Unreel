@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { CoverSpec } from '@unreel/core'
 import { Check, Download, LockKeyhole, X } from 'lucide-react'
 import type { Film, Change, Command, Preferences, Settings } from '../shared/contracts'
+import { accountDisabled } from '../shared/account-messages'
 import { TitleFields, titleCard } from './Direct'
-import { clock, perform, send, useProject } from './store'
+import { clock, perform, refreshSettings, send, useProject } from './store'
 
 export function Modal({ name, close, children }: { name: string; close?: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -37,7 +38,7 @@ export function Modal({ name, close, children }: { name: string; close?: () => v
 export function SettingsPanel({ close }: { close: () => void }) {
   const [register, setRegister] = useState(false)
   const formId = useId()
-  const [initial, setInitial] = useState<Settings>()
+  const initial = useProject((state) => state.settings)
   const [prefs, setPrefs] = useState<Preferences>()
   const [key, setKey] = useState<string>()
   const [clearKey, setClearKey] = useState(false)
@@ -47,10 +48,10 @@ export function SettingsPanel({ close }: { close: () => void }) {
   const [busy, wait] = useState(true)
   useEffect(() => {
     void (async () => {
-      const reply = await send({ type: 'settings' })
-      if (reply.type === 'settings') {
-        const { director, base, protocol, cloud } = reply.settings
-        setInitial(reply.settings)
+      if (!useProject.getState().settings) await refreshSettings()
+      const settings = useProject.getState().settings
+      if (settings) {
+        const { director, base, protocol, cloud } = settings
         setPrefs({ director, base, protocol, cloud })
       } else warn('无法读取设置。')
       const usage = await send({ type: 'size' })
@@ -64,7 +65,6 @@ export function SettingsPanel({ close }: { close: () => void }) {
     warn('')
     const reply = await send(request)
     if (reply.type === 'settings') {
-      setInitial(reply.settings)
       if (request.type === 'auth')
         setPrefs((current) => current && { ...current, cloud: reply.settings.cloud })
     } else if (reply.type === 'error') warn(reply.message)
@@ -98,86 +98,94 @@ export function SettingsPanel({ close }: { close: () => void }) {
                 value={prefs.director}
                 onChange={(e) => setPrefs({ ...prefs, director: e.target.value as Preferences['director'] })}
               >
-                <option value="local">本地 · 离线制作</option>
-                {(prefs.cloud || prefs.director === 'cloud') && <option value="cloud">云端账号</option>}
-                <option value="antigravity">Antigravity</option>
-                <option value="openai">OpenAI</option>
-                <option value="gemini">Gemini</option>
+                <option value="local">{initial.commercial ? '本地离线' : '本地 · 离线制作'}</option>
+                {(initial.commercial || prefs.cloud || prefs.director === 'cloud') && (
+                  <option value="cloud">{initial.commercial ? '云端 AI' : '云端账号'}</option>
+                )}
+                {!initial.commercial && (
+                  <>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="gemini">Gemini</option>
+                  </>
+                )}
               </select>
             </label>
             {['openai', 'gemini'].includes(prefs.director) && (
               <p>从系统环境变量读取 {prefs.director.toUpperCase()}_API_KEY。</p>
             )}
-            <section className="settings-part">
-              <div className="flex justify-between items-center">
-                <strong>Antigravity</strong>
-                <span className="flex items-center gap-1">
-                  <LockKeyhole size={14} />
-                  {initial.secure ? '系统加密存储' : '安全存储不可用，无法保存密钥'}
-                </span>
-              </div>
-              <label>
-                API Key
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  disabled={!initial.secure || clearKey}
-                  placeholder={
-                    clearKey ? '保存后清除密钥' : initial.hasKey ? '已加密保存，留空保持不变' : '输入密钥'
-                  }
-                  value={key ?? ''}
-                  onChange={(e) => setKey(e.target.value.trim() || undefined)}
-                />
-              </label>
-              {initial.hasKey && (
-                <button
-                  type="button"
-                  className="quiet"
-                  onClick={() => {
-                    setClearKey(!clearKey)
-                    setKey(undefined)
-                  }}
-                >
-                  {clearKey ? '撤销清除' : '清除已存密钥'}
-                </button>
-              )}
-              {invalidate && !key && <p>更改地址或协议会移除旧密钥，请重新输入。</p>}
-              <div className="flex gap-3">
-                <label className="grow">
-                  Base URL
+            {!initial.commercial && (
+              <section className="settings-part">
+                <div className="flex justify-between items-center">
+                  <strong>Antigravity</strong>
+                  <span className="flex items-center gap-1">
+                    <LockKeyhole size={14} />
+                    {initial.secure ? '系统加密存储' : '安全存储不可用，无法保存密钥'}
+                  </span>
+                </div>
+                <label>
+                  API Key
                   <input
-                    type="url"
-                    value={prefs.base}
-                    placeholder="https://…"
-                    onChange={(e) => setPrefs({ ...prefs, base: e.target.value })}
+                    type="password"
+                    autoComplete="new-password"
+                    disabled={!initial.secure || clearKey}
+                    placeholder={
+                      clearKey ? '保存后清除密钥' : initial.hasKey ? '已加密保存，留空保持不变' : '输入密钥'
+                    }
+                    value={key ?? ''}
+                    onChange={(e) => setKey(e.target.value.trim() || undefined)}
                   />
                 </label>
-                <label>
-                  Protocol
-                  <select
-                    value={prefs.protocol}
-                    onChange={(e) =>
-                      setPrefs({ ...prefs, protocol: e.target.value as Preferences['protocol'] })
-                    }
+                {initial.hasKey && (
+                  <button
+                    type="button"
+                    className="quiet"
+                    onClick={() => {
+                      setClearKey(!clearKey)
+                      setKey(undefined)
+                    }}
                   >
-                    <option value="openai">OpenAI</option>
-                    <option value="gemini">Gemini</option>
-                  </select>
+                    {clearKey ? '撤销清除' : '清除已存密钥'}
+                  </button>
+                )}
+                {invalidate && !key && <p>更改地址或协议会移除旧密钥，请重新输入。</p>}
+                <div className="flex gap-3">
+                  <label className="grow">
+                    Base URL
+                    <input
+                      type="url"
+                      value={prefs.base}
+                      placeholder="https://…"
+                      onChange={(e) => setPrefs({ ...prefs, base: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Protocol
+                    <select
+                      value={prefs.protocol}
+                      onChange={(e) =>
+                        setPrefs({ ...prefs, protocol: e.target.value as Preferences['protocol'] })
+                      }
+                    >
+                      <option value="openai">OpenAI</option>
+                      <option value="gemini">Gemini</option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  云端 API URL
+                  <input
+                    type="url"
+                    placeholder="选填"
+                    disabled={busy}
+                    value={prefs.cloud}
+                    onChange={(e) => setPrefs({ ...prefs, cloud: e.target.value })}
+                  />
                 </label>
-              </div>
-              <label>
-                云端 API URL
-                <input
-                  type="url"
-                  placeholder="选填"
-                  disabled={busy}
-                  value={prefs.cloud}
-                  onChange={(e) => setPrefs({ ...prefs, cloud: e.target.value })}
-                />
-              </label>
-            </section>
+              </section>
+            )}
           </form>
-          {prefs.cloud &&
+          {!initial.commercial && prefs.cloud &&
             (signedIn ? (
               <div className="flex items-center justify-between gap-3">
                 <p role="status" className="break-all">
@@ -297,6 +305,258 @@ export function SettingsPanel({ close }: { close: () => void }) {
     </Modal>
   )
 }
+
+const productNames = {
+  lite: '轻量积分包',
+  plus: '进阶积分包',
+  pro: '大份积分包',
+  monthly: '月卡',
+  yearly: '年卡',
+}
+const planNames = { free: '免费版', monthly: '月卡会员', yearly: '年卡会员' }
+const subscriptionLabels = { none: '', active: '', past_due: '付款待处理', canceled: '已取消' }
+const logLabels = {
+  grant: '新用户赠送',
+  purchase: '购买积分',
+  subscription: '会员积分',
+  charge: '制作扣除',
+  refund: '积分退回',
+  admin_adjust: '积分调整',
+  clawback: '退款扣回',
+}
+const billingDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })
+
+export function AccountDialog({ close }: { close: () => void }) {
+  const settings = useProject((state) => state.settings)
+  const prompt = useProject((state) => state.accountPrompt)
+  const [register, setRegister] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [warning, setWarning] = useState('')
+  const formId = useId()
+  if (!settings) return null
+  const { account, hasSession, accountError, catalog, logs } = settings
+  const disabled = account?.status === 'disabled'
+  const cost = prompt?.requiredCredits
+  const notice =
+    (disabled && accountDisabled) ||
+    (account && cost !== undefined && account.credits < cost
+      ? `当前剩余 ${account.credits} 积分，本档位需 ${cost} 积分，请购买积分或切换本地离线模式。`
+      : prompt?.message)
+  const subscription = account?.subscriptionStatus && subscriptionLabels[account.subscriptionStatus]
+  const showOffline = settings.director === 'cloud' || (!hasSession && settings.commercial)
+
+  async function act(request: Parameters<typeof send>[0], closeAfter = false) {
+    setBusy(true)
+    setWarning('')
+    const reply = await send(request)
+    setBusy(false)
+    if (reply.type === 'error') setWarning(reply.message)
+    else if (closeAfter && reply.type === 'settings') close()
+  }
+
+  function offline() {
+    if (!settings || settings.director === 'local') return close()
+    const { base, cloud, protocol } = settings
+    void act({ type: 'save', value: { director: 'local', base, cloud, protocol } }, true)
+  }
+
+  return (
+    <Modal name={hasSession ? '账号与订阅' : '登录 / 注册'} close={busy ? undefined : close}>
+      <div className="account-content">
+        {notice && (
+          <p className="account-notice" role="status">
+            {notice}
+          </p>
+        )}
+        {hasSession ? (
+          <>
+            <div className="account-summary">
+              {account && (
+                <>
+                  <div>
+                    <p className="account-email">{account.email}</p>
+                    <p className="account-plan">
+                      {planNames[account.plan ?? 'free']}
+                      {subscription && ' · ' + subscription}
+                      {account.subscriptionRenewsAt &&
+                        ' · 续期 ' + billingDate.format(new Date(account.subscriptionRenewsAt))}
+                    </p>
+                  </div>
+                  <strong className="account-balance">{account.credits} 积分</strong>
+                </>
+              )}
+              <button
+                type="button"
+                className="quiet"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true)
+                  setWarning('')
+                  const result = await refreshSettings('manual')
+                  if (result?.type === 'error') setWarning(result.message)
+                  setBusy(false)
+                }}
+              >
+                刷新余额
+              </button>
+            </div>
+            {accountError && accountError !== notice && <p role="alert">{accountError}</p>}
+            {(settings.commercial || account?.hasBillingCustomer) && (
+              <section className="account-section" aria-labelledby={formId + '-billing'}>
+                <div className="account-row">
+                  <h3 id={formId + '-billing'}>购买积分与会员</h3>
+                  {account?.hasBillingCustomer && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy}
+                      onClick={() => act({ type: 'openPortal' })}
+                    >
+                      管理订阅
+                    </button>
+                  )}
+                </div>
+                {catalog?.length ? (
+                  <div className="billing-products">
+                    {catalog.map(({ product, credits, yuan, checkoutConfigured }) => (
+                      <button
+                        key={product}
+                        type="button"
+                        className="secondary"
+                        disabled={busy || disabled || !checkoutConfigured}
+                        onClick={() => act({ type: 'openCheckout', product })}
+                      >
+                        <strong>{productNames[product]}</strong>
+                        <span>
+                          {credits} 积分{yuan === undefined ? '' : ' · ¥' + yuan}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="account-plan">购买选项暂不可用。</p>
+                )}
+              </section>
+            )}
+            <section className="account-section" aria-labelledby={formId + '-logs'}>
+              <h3 id={formId + '-logs'}>最近流水</h3>
+              {logs?.length ? (
+                <ul className="credit-logs">
+                  {logs.slice(0, 10).map(({ id, type, delta, balanceAfter, createdAt }) => (
+                    <li key={id}>
+                      <strong>{logLabels[type]}</strong>
+                      <time dateTime={createdAt}>{billingDate.format(new Date(createdAt))}</time>
+                      <b className={delta > 0 ? 'gold' : undefined}>
+                        {delta > 0 ? '+' : ''}
+                        {delta}
+                      </b>
+                      <small>余额 {balanceAfter}</small>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="account-plan">{accountError ? '暂时无法读取流水。' : '暂无积分变动。'}</p>
+              )}
+            </section>
+            <div className="account-row">
+              {showOffline && (
+                <button type="button" className="quiet" disabled={busy} onClick={offline}>
+                  切换本地离线模式
+                </button>
+              )}
+              <button
+                type="button"
+                className="quiet account-logout"
+                disabled={busy}
+                onClick={() => act({ type: 'logout' })}
+              >
+                退出登录
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {settings.commercial && (
+              <p className="account-plan">新用户注册即赠 10 积分，可免费制作 1 条短片。</p>
+            )}
+            {!settings.secure && <p role="alert">系统安全存储不可用。你仍可使用本地离线模式。</p>}
+            <form
+              aria-label={register ? '注册账号' : '登录账号'}
+              method="post"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const data = new FormData(event.currentTarget)
+                void act(
+                  {
+                    type: 'auth',
+                    action: register ? 'register' : 'login',
+                    cloud: settings.cloud,
+                    email: String(data.get('email')),
+                    password: String(data.get('password')),
+                  },
+                  true,
+                )
+              }}
+            >
+              <label>
+                邮箱
+                <input
+                  ref={(input) => input?.setAttribute('autofocus', '')}
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  spellCheck={false}
+                  required
+                  maxLength={254}
+                  disabled={busy}
+                />
+              </label>
+              <label>
+                密码 · 至少 8 位
+                <input
+                  name="password"
+                  type="password"
+                  autoComplete={register ? 'new-password' : 'current-password'}
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  disabled={busy}
+                />
+              </label>
+              <div className="account-row">
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => {
+                    setRegister(!register)
+                    setWarning('')
+                  }}
+                >
+                  {register ? '去登录' : '去注册'}
+                </button>
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || !settings.secure || !settings.cloud}
+                >
+                  {register ? '注册' : '登录'}
+                </button>
+              </div>
+            </form>
+            {showOffline && (
+              <button type="button" className="secondary" disabled={busy} onClick={offline}>
+                先用本地离线模式
+              </button>
+            )}
+          </>
+        )}
+        {warning && <p role="alert">{warning}</p>}
+      </div>
+    </Modal>
+  )
+}
+
 const steps = [
   ['scan', '扫描整理'],
   ['direct', '选片排表'],
