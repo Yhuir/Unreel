@@ -515,6 +515,8 @@ it('renders long single speech intervals with internal pauses using bounded 12 d
       'aac',
       '-c:v',
       'libx264',
+      '-pix_fmt',
+      'yuv420p',
       path,
     ])
     const { size, mtimeMs } = await stat(path)

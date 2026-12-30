@@ -46,7 +46,7 @@ jobs:
       - run: pnpm --filter @unreel/core install:browser
       - run: pnpm --filter @unreel/core build
       - run: pnpm typecheck
-      - run: pnpm --filter @unreel/core test
+      - run: pnpm --filter @unreel/core test -- --maxWorkers=1
       - run: pnpm --filter @unreel/api test
       - run: pnpm --filter @unreel/desktop test
       - run: pnpm --filter @unreel/desktop test:ui
@@ -105,7 +105,7 @@ jobs:
       - run: pnpm --filter @unreel/core install:browser
       - run: pnpm --filter @unreel/core build
       - run: pnpm typecheck
-      - run: pnpm --filter @unreel/core test
+      - run: pnpm --filter @unreel/core test -- --maxWorkers=1
       - run: pnpm --filter @unreel/api test
       - run: pnpm --filter @unreel/desktop test
       - run: pnpm --filter @unreel/desktop test:ui

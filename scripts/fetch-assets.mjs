@@ -32,7 +32,7 @@ async function readDownload(response) {
 }
 
 async function download(url) {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     const signal = AbortSignal.timeout(300000)
     let next = new URL(url)
     try {
@@ -57,11 +57,11 @@ async function download(url) {
       throw new Error('Too many redirects')
     } catch (error) {
       if (
-        attempt === 2 ||
+        attempt === 4 ||
         !(signal.aborted || error instanceof TypeError || error.message.startsWith('Temporarily'))
       )
         throw error
-      await delay(2000 * (attempt + 1))
+      await delay(3000 * 2 ** attempt)
     }
   }
 }
