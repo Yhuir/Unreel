@@ -8,8 +8,11 @@ import { compileToOpenFilm } from '../src/compiler.js'
 import { directEditPlan } from '../src/provider.js'
 import { renderAndVerify, runPipeline } from '../src/pipeline.js'
 import { createPlaybackProxy, assertLook, cameraShake } from '../src/openfilm-adapter.js'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { setTimeout as sleep } from 'node:timers/promises'
+
+const runExec = promisify(execFile)
 
 const root = await mkdtemp(join(tmpdir(), 'unreel-r1-'))
 const dir = join(root, 'portrait')
@@ -98,22 +101,22 @@ it('renders a long portrait date stamp with one uninterrupted full-length track'
   expect(quality.audioSec).toBeGreaterThan(33)
 })
 
-function children() {
-  const output =
+async function children() {
+  const { stdout: output } =
     process.platform === 'win32'
-      ? execFileSync(
+      ? await runExec(
           'powershell.exe',
           [
             '-NoProfile',
             '-Command',
             'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }',
           ],
-          { encoding: 'utf8' },
+          { encoding: 'utf8', windowsHide: true },
         )
-      : execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' })
+      : await runExec('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' })
   const rows = output
     .trim()
-    .split('\n')
+    .split(/\r?\n/)
     .map((line) => {
       const [id, parent, ...cmd] = line.trim().split(/\s+/)
       return { id: Number(id), parent: Number(parent), cmd: cmd.join(' ') }
@@ -129,14 +132,14 @@ it('hot cancels look, clears the real worker and browser tree and rolls back the
   const controller = new AbortController()
   const task = runPipeline(dir, { director: 'local', project: tmp, out: previous, signal: controller.signal })
   const rejection = expect(task).rejects.toMatchObject({ name: 'AbortError' })
-  let tree: ReturnType<typeof children> = []
+  let tree: Awaited<ReturnType<typeof children>> = []
   try {
     await vi.waitFor(
-      () => {
-        tree = children()
+      async () => {
+        tree = await children()
         expect(tree.some((p) => /chrome-headless|headless_shell|chromium/i.test(p.cmd))).toBe(true)
       },
-      { timeout: 30000, interval: 150 },
+      { timeout: 45000, interval: 300 },
     )
   } finally {
     controller.abort()
